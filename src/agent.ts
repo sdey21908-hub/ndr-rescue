@@ -1,0 +1,134 @@
+// Conversation state machine. Pure: it returns replies and actions; a separate executor performs the TMS writes.
+import { istToday, resolveOffset, prettyDate, validDates } from "./dates.js";
+import { FIELD_LABEL, SLOT_LABEL, render, type Key, type Lang, type Slot } from "./messages.js";
+import { isStop, violatesPromise } from "./safety.js";
+import { parse, type Parsed } from "./understand.js";
+
+export type Reason = "CUSTOMER_NOT_REACHABLE" | "ADDRESS_ISSUE" | "FUTURE_DELIVERY_REQUESTED" | "CUSTOMER_REFUSED" | "COD_NOT_READY";
+export type Action =
+  | { type: "reattempt"; date: string; slot: Slot }
+  | { type: "address"; line1: string; landmark: string; pincode: string }
+  | { type: "prepaid" }
+  | { type: "rto"; reason: string }
+  | { type: "opt_out" }
+  | { type: "handover"; why: string };
+type Pending = Exclude<Action, { type: "opt_out" } | { type: "handover" }>;
+type Stage = "awaiting_info" | "awaiting_confirm" | "done" | "closed" | "opted_out" | "handover";
+
+export interface ConvState {
+  awb: string; reason: Reason; brand: string; name: string; lang: Lang; stage: Stage;
+  pending: Pending | null; reminderSent: boolean;
+  collected: { date?: string; slot?: Slot; line1?: string; landmark?: string; pincode?: string };
+}
+export interface AgentDeps {
+  now: () => Date;
+  pincodeOk: (pincode: string) => Promise<boolean>;
+  llm?: (maskedText: string, reason: Reason) => Promise<Partial<Parsed>>; // optional fallback, receives masked text only
+}
+export interface Step { state: ConvState; replies: string[]; actions: Action[] }
+
+const TN_CITIES = /chennai|coimbatore|madurai|trichy|tiruchirappalli|salem|tirunelveli|erode|vellore|thanjavur/i;
+const OPEN: Record<Reason, Key> = {
+  CUSTOMER_NOT_REACHABLE: "open_not_reached", ADDRESS_ISSUE: "open_address", FUTURE_DELIVERY_REQUESTED: "open_future",
+  CUSTOMER_REFUSED: "open_refused", COD_NOT_READY: "open_cod",
+};
+
+export function startConversation(ev: { awb: string; reason_code: Reason; brand: string; customer: { name: string; preferred_language?: string | null }; address?: { city?: string } }): Step {
+  const pl = ev.customer.preferred_language as Lang | null | undefined;
+  const lang: Lang = pl && ["en", "hinglish", "hi", "ta"].includes(pl) ? pl : TN_CITIES.test(ev.address?.city ?? "") ? "ta" : "en";
+  const state: ConvState = { awb: ev.awb, reason: ev.reason_code, brand: ev.brand, name: ev.customer.name.split(" ")[0], lang, stage: "awaiting_info", pending: null, reminderSent: false, collected: {} };
+  return { state, replies: [render(lang, OPEN[ev.reason_code], { name: state.name, brand: state.brand })], actions: [] };
+}
+
+export function handleNoReply(prev: ConvState): Step {
+  const s = structuredClone(prev);
+  if (s.stage !== "awaiting_info" && s.stage !== "awaiting_confirm") return { state: s, replies: [], actions: [] };
+  if (!s.reminderSent) { s.reminderSent = true; return { state: s, replies: [render(s.lang, "reminder", { name: s.name, brand: s.brand })], actions: [] }; }
+  s.stage = "handover";
+  return { state: s, replies: [], actions: [{ type: "handover", why: "no_reply_after_reminder" }] };
+}
+
+export async function handleMessage(prev: ConvState, text: string, deps: AgentDeps): Promise<Step> {
+  const s = structuredClone(prev);
+  const replies: string[] = [];
+  const actions: Action[] = [];
+  const say = (k: Key, v: Record<string, string> = {}) => replies.push(render(s.lang, k, v));
+  const out = (): Step => ({ state: s, replies: replies.filter((r) => !violatesPromise(r)), actions });
+
+  if (["done", "closed", "opted_out", "handover"].includes(s.stage)) return out();
+
+  // 1. STOP is handled in code before anything else.
+  if (isStop(text)) {
+    const p0 = parse(text, false); if (p0.lang) s.lang = p0.lang;
+    s.stage = "opted_out"; s.pending = null; actions.push({ type: "opt_out" }); say("stop_ack"); return out();
+  }
+
+  const forAddress = s.reason === "ADDRESS_ISSUE";
+  let p = parse(text, forAddress);
+  if (p.lang) s.lang = p.lang;
+  if (deps.llm && !p.abuse && !p.discount && !p.notOrdered && !p.yes && !p.no && !p.prepaid && p.offset === undefined && !p.slot && !p.address.line1 && !p.address.pincode) {
+    p = { ...p, ...(await deps.llm(maskForModel(text, s), s.reason)) };
+  }
+
+  if (p.abuse) { s.stage = "closed"; s.pending = null; actions.push({ type: "handover", why: "abusive_customer" }); say("close_polite"); return out(); }
+  if (p.discount) { say("no_promise"); return out(); }
+  if (p.offTopic && !p.slot && !p.yes) { say("redirect"); return out(); }
+
+  const newInfo = p.offset !== undefined || !!p.slot || !!p.address.line1 || !!p.address.landmark || !!p.address.pincode;
+
+  // 2. Answer to a confirmation question.
+  if (s.stage === "awaiting_confirm" && s.pending && !newInfo) {
+    if (p.yes && !p.no) {
+      const a = s.pending; s.pending = null; s.stage = "done"; actions.push(a);
+      if (a.type === "reattempt") say("done_reattempt", { date: prettyDate(a.date), slot: SLOT_LABEL[s.lang][a.slot] });
+      else if (a.type === "address") say("done_address");
+      else if (a.type === "prepaid") say("done_prepaid");
+      else say("done_rto");
+      return out();
+    }
+    if (p.no) { s.pending = null; s.stage = "awaiting_info"; s.collected = {}; return askNext(s, p, say, deps, true).then(() => out()); }
+  }
+
+  // 3. Return / not ordered / prepaid shortcuts.
+  if (p.notOrdered || (p.wantsReturn && !newInfo)) {
+    s.pending = { type: "rto", reason: p.notOrdered ? "customer_says_not_ordered" : "customer_requested_return" };
+    s.stage = "awaiting_confirm"; say("confirm_rto"); return out();
+  }
+  if (p.prepaid && p.offset === undefined && !p.slot) {
+    s.pending = { type: "prepaid" }; s.stage = "awaiting_confirm"; say("confirm_prepaid"); return out();
+  }
+
+  // 4. Collect information and decide the next question.
+  if (p.offset !== undefined) { const r = resolveOffset(p.offset, deps.now()); if (r.ok) s.collected.date = r.date; else { say("bad_date", { dates: validDates(deps.now()).map(prettyDate).join(", ") }); return out(); } }
+  if (p.slot) s.collected.slot = p.slot;
+  if (forAddress) {
+    const a = p.address;
+    if (a.line1) s.collected.line1 = a.line1;
+    if (a.landmark) s.collected.landmark = a.landmark;
+    if (a.pincode) {
+      if (await deps.pincodeOk(a.pincode)) s.collected.pincode = a.pincode;
+      else { delete s.collected.pincode; say("bad_pincode"); return out(); }
+    }
+  }
+  await askNext(s, p, say, deps, false);
+  return out();
+}
+
+async function askNext(s: ConvState, p: Parsed, say: (k: Key, v?: Record<string, string>) => void, deps: AgentDeps, afterNo: boolean) {
+  const c = s.collected;
+  if (s.reason === "ADDRESS_ISSUE") {
+    const missing = (["line1", "landmark", "pincode"] as const).filter((k) => !c[k]);
+    if (missing.length === 3) { say(afterNo ? "open_address" : "redirect", { name: s.name, brand: s.brand }); return; }
+    if (missing.length) { say("ask_missing", { missing: missing.map((k) => FIELD_LABEL[s.lang][k]).join(", ") }); return; }
+    s.pending = { type: "address", line1: c.line1!, landmark: c.landmark!, pincode: c.pincode! };
+    s.stage = "awaiting_confirm"; say("confirm_address", { line1: c.line1!, landmark: c.landmark!, pincode: c.pincode! }); return;
+  }
+  if (!c.date && !c.slot) { say(afterNo ? "ask_date" : "redirect"); return; }
+  if (!c.date) { say("ask_date"); return; }
+  if (!c.slot) { say("ask_slot"); return; }
+  s.pending = { type: "reattempt", date: c.date, slot: c.slot };
+  s.stage = "awaiting_confirm"; say("confirm_reattempt", { date: prettyDate(c.date), slot: SLOT_LABEL[s.lang][c.slot] });
+}
+
+import { maskPII } from "./safety.js";
+const maskForModel = (t: string, s: ConvState) => maskPII(t, [s.name]);

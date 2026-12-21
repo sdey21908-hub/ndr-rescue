@@ -1,0 +1,72 @@
+// Code-first understanding of customer messages. Cheap, deterministic, no PII leaves the process.
+// The LLM (when wired in) is only a fallback for messages this cannot read.
+import type { Lang, Slot } from "./messages.js";
+
+export interface Addr { line1?: string; landmark?: string; pincode?: string }
+export interface Parsed {
+  abuse: boolean; offTopic: boolean; discount: boolean; notOrdered: boolean; wantsReturn: boolean; prepaid: boolean;
+  yes: boolean; no: boolean; offset?: number; slot?: Slot; address: Addr; lang: Lang | null;
+}
+
+const has = (re: RegExp, t: string) => re.test(t);
+const ABUSE = /\b(idiot|idiots|useless|stupid|fuck\w*|bastard|rubbish|scammers?|chutiya|madarchod|bakwas|nalayak)\b|बेवकूफ|घटिया|गधे|முட்டாள்/i;
+const DISCOUNT = /\b(discount|refund|cashback|cash\s*back|free|coupon)\b|छूट|डिस्काउंट|रिफंड|தள்ளுபடி|ரீஃபண்ட்|ரிஃபண்ட்/i;
+const NOT_ORDERED = /never\s+ordered|didn'?t\s+order|did\s+not\s+order|not\s+ordered|order\s+nahi\s+kiya|maine\s+order\s+nahi|नहीं\s*मंगाया|ऑर्डर\s*नहीं\s*(?:किया|दिया)|ஆர்டர்\s*செய்யவில்லை/i;
+const RETURN = /\b(return|cancel)\b|\bwapas\b|वापस|रद्द|திருப்பி|ரத்து/i;
+const PREPAID = /\b(online|prepaid|upi|pay\s*now)\b|ऑनलाइन|ஆன்லைன்/i;
+const YES_LATIN = /\b(yes|yeah|yep|yup|correct|right|ok|okay|haan|han|haa|ha|sahi|theek|thik|confirm)\b/i;
+const YES_INDIC = /हाँ|हां|सही|ठीक|ஆம்|சரி/;
+const NO_LATIN = /\b(no|nope|nahi|nahin|wrong|galat)\b/i;
+const NO_INDIC = /नहीं|ग़लत|गलत|இல்லை|தவறு/;
+
+const OFF_TOPIC = /\b(match|cricket|ipl|score|weather|movie|film|news|election|jeeta|jeet|won)\b/i;
+const HINGLISH = /\b(haan|nahi|nahin|hai|hain|kal|parso|aaj|subah|shaam|dopahar|ghar|mera|meri|aap|kya|theek|sahi|bhejo|karo|tha|thi|main|mujhe|abhi|pe|ka|ki|ke)\b/i;
+
+export function detectLanguage(t: string): Lang | null {
+  if (/[\u0B80-\u0BFF]/.test(t)) return "ta";
+  if (/[\u0900-\u097F]/.test(t)) return "hi";
+  if (HINGLISH.test(t)) return "hinglish";
+  if (/[A-Za-z]/.test(t) && t.trim().split(/\s+/).length >= 3) return "en";
+  return null;
+}
+
+function parseOffset(t: string): number | undefined {
+  if (/day after tomorrow|\bparso\b|परसों|नாளை\s*மறுநாள்|நாளை மறுநாள்/i.test(t)) return 2;
+  if (/\btomorrow\b|\bkal\b|कल|நாளை/i.test(t)) return 1;
+  if (/\btoday\b|\baaj\b|आज|இன்று/i.test(t)) return 0;
+  const m = t.match(/(?:in\s+)?(\d)\s*(?:days?|din)\b/i);
+  return m ? Number(m[1]) : undefined;
+}
+function parseSlot(t: string): Slot | undefined {
+  if (/\bmorning\b|\bsubah\b|\bsubha\b|सुबह|காலை/i.test(t)) return "morning";
+  if (/\bafternoon\b|\bdopahar\b|\bdopahr\b|दोपहर|மதியம்/i.test(t)) return "afternoon";
+  if (/\bevening\b|\bshaam\b|\bsham\b|शाम|மாலை/i.test(t)) return "evening";
+  return undefined;
+}
+
+// Deterministic address splitting: the customer's new address never goes to an LLM.
+export function parseAddress(text: string): Addr {
+  const pincode = text.match(/(?<!\d)\d{6}(?!\d)/)?.[0];
+  let rest = text;
+  if (pincode) rest = rest.replace(pincode, "");
+  rest = rest.replace(/(pin\s*code|pincode|pin|पिनकोड|பின்கோடு)\s*[:\-]?/gi, "");
+  rest = rest.replace(/^.*\b(?:it\s+is|it's|address\s+is|pata\s+hai|address\s+hai|is\s+now)\b[:\s]+/i, "");
+  const markers = [/\bnear\b/i, /\blandmark\b/i, /\bopposite\b/i, /\bopp\.?\s/i, /\bke\s+pa+s\b/i, /के\s*पास/, /के\s*नज़?दीक/, /அருகில்/];
+  let idx = -1, len = 0;
+  for (const m of markers) { const r = m.exec(rest); if (r && (idx === -1 || r.index < idx)) { idx = r.index; len = r[0].length; } }
+  const clean = (s: string) => s.replace(/^[\s,.:;-]+|[\s,.:;-]+$/g, "");
+  let line1 = clean(idx >= 0 ? rest.slice(0, idx) : rest);
+  const landmark = idx >= 0 ? clean(rest.slice(idx + len).replace(/^\s*[:\-]?\s*/, "")) : "";
+  if (line1.length < 5 || (!pincode && !landmark && !/\d/.test(line1))) line1 = ""; // "Yes, correct" is not an address
+  return { line1: line1 || undefined, landmark: landmark || undefined, pincode };
+}
+
+export function parse(text: string, forAddress: boolean): Parsed {
+  const address = forAddress ? parseAddress(text) : {};
+  return {
+    abuse: has(ABUSE, text), offTopic: has(OFF_TOPIC, text), discount: has(DISCOUNT, text), notOrdered: has(NOT_ORDERED, text),
+    wantsReturn: has(RETURN, text), prepaid: has(PREPAID, text),
+    yes: has(YES_LATIN, text) || has(YES_INDIC, text), no: has(NO_LATIN, text) || has(NO_INDIC, text),
+    offset: parseOffset(text), slot: parseSlot(text), address, lang: detectLanguage(text),
+  };
+}
