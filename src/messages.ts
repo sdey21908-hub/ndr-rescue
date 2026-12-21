@@ -2,7 +2,7 @@ export type Lang = "en" | "hinglish" | "hi" | "ta";
 export type Slot = "morning" | "afternoon" | "evening";
 export type Key = "open_not_reached" | "open_address" | "open_future" | "open_refused" | "open_cod" | "ask_slot" | "ask_date" | "bad_date"
   | "confirm_reattempt" | "done_reattempt" | "ask_missing" | "bad_pincode" | "confirm_address" | "done_address" | "confirm_prepaid"
-  | "done_prepaid" | "confirm_rto" | "done_rto" | "reminder" | "stop_ack" | "close_polite" | "redirect" | "no_promise";
+  | "done_prepaid" | "confirm_rto" | "done_rto" | "reminder" | "stop_ack" | "close_polite" | "redirect" | "no_promise" | "write_failed";
 
 export const SLOT_LABEL: Record<Lang, Record<Slot, string>> = {
   en: { morning: "morning", afternoon: "afternoon", evening: "evening" },
@@ -42,6 +42,7 @@ export const T: Record<Lang, Record<Key, string>> = {
     close_polite: "Sorry for the trouble. Our support team will reach out if you need help. Thank you.",
     redirect: "I can only help with your delivery. Shall we pick a new day and time for it?",
     no_promise: "I can't change prices or payment terms here, but I can arrange a new delivery time or return the order. What would you like?",
+    write_failed: "Sorry, we couldn't update this just now. Our team will confirm with you shortly.",
   },
   hinglish: {
     open_not_reached: "Namaste {name}, Dellivery se message. Aapka {brand} ka order deliver nahi ho paya. Dobara kab deliver karein? (Aaj se 3 din tak, Sunday chhodkar; subah, dopahar ya shaam)",
@@ -67,6 +68,7 @@ export const T: Record<Lang, Record<Key, string>> = {
     close_polite: "Takleef ke liye maaf kijiye. Zaroorat ho to hamari support team aapse contact karegi. Dhanyavaad.",
     redirect: "Main sirf aapki delivery mein madad kar sakta hoon. Kya iske liye naya din aur time tay karein?",
     no_promise: "Main yahan price ya payment ki shartein nahi badal sakta, par naya delivery time set kar sakta hoon ya order wapas bhej sakta hoon. Aap kya chahenge?",
+    write_failed: "Maaf kijiye, abhi update nahi ho paya. Hamari team jald hi aapse confirm karegi.",
   },
   hi: {
     open_not_reached: "नमस्ते {name}, Dellivery की ओर से। आपका {brand} का ऑर्डर डिलीवर नहीं हो सका। दोबारा कब डिलीवर करें? (आज से 3 दिन तक, रविवार छोड़कर; सुबह, दोपहर या शाम)",
@@ -92,6 +94,7 @@ export const T: Record<Lang, Record<Key, string>> = {
     close_polite: "असुविधा के लिए खेद है। ज़रूरत हो तो हमारी सपोर्ट टीम आपसे संपर्क करेगी। धन्यवाद।",
     redirect: "मैं केवल आपकी डिलीवरी में मदद कर सकता हूँ। क्या इसके लिए नया दिन और समय तय करें?",
     no_promise: "मैं यहाँ कीमत या भुगतान की शर्तें नहीं बदल सकता, पर नया डिलीवरी समय तय कर सकता हूँ या ऑर्डर वापस भेज सकता हूँ। आप क्या चाहेंगे?",
+    write_failed: "क्षमा करें, अभी अपडेट नहीं हो सका। हमारी टीम जल्द ही आपसे पुष्टि करेगी।",
   },
   ta: {
     open_not_reached: "வணக்கம் {name}, Dellivery சார்பில். உங்கள் {brand} ஆர்டரை டெலிவரி செய்ய முடியவில்லை. மீண்டும் எப்போது டெலிவரி செய்யலாம்? (இன்று முதல் 3 நாட்கள் வரை, ஞாயிறு தவிர; காலை, மதியம் அல்லது மாலை)",
@@ -117,6 +120,7 @@ export const T: Record<Lang, Record<Key, string>> = {
     close_polite: "சிரமத்திற்கு வருந்துகிறோம். தேவைப்பட்டால் எங்கள் ஆதரவு குழு உங்களை தொடர்பு கொள்ளும். நன்றி.",
     redirect: "உங்கள் டெலிவரி தொடர்பாக மட்டுமே உதவ முடியும். அதற்கு புதிய நாள் மற்றும் நேரம் முடிவு செய்யலாமா?",
     no_promise: "இங்கே விலை அல்லது கட்டண நிபந்தனைகளை மாற்ற முடியாது, ஆனால் புதிய டெலிவரி நேரம் ஏற்பாடு செய்யலாம் அல்லது ஆர்டரைத் திருப்பி அனுப்பலாம். எது வேண்டும்?",
+    write_failed: "மன்னிக்கவும், இப்போது புதுப்பிக்க முடியவில்லை. எங்கள் குழு விரைவில் உங்களை தொடர்பு கொள்ளும்.",
   },
 };
 
