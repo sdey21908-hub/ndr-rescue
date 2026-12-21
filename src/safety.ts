@@ -1,7 +1,8 @@
 // Safety layer: code-enforced, never left to the prompt.
 
 // STOP wins over everything and is checked before any model call.
-const STOP_RE = /\bstop\b|\bunsubscribe\b|बंद\s*करो|मैसेज\s*मत|मत\s*भेजो|mat\s*bhejo|நிறுத்து|நிறுத்துங்கள்/i;
+// "stop wasting my time" is an insult, not an opt-out request, so it is excluded.
+const STOP_RE = /\bstop\b(?!\s+(?:wasting|being|lying|talking\s+rubbish))|\bunsubscribe\b|बंद\s*करो|मैसेज\s*मत|मत\s*भेजो|mat\s*bhejo|நிறுத்து|நிறுத்துங்கள்/i;
 export const isStop = (t: string) => STOP_RE.test(t);
 
 // Anything that sounds like money back, a discount or free delivery, in 4 languages.
