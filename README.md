@@ -1,1 +1,99 @@
-# ndr-rescue
+# NDR Rescue
+
+A conversational agent that rescues failed cash-on-delivery shipments for Dellivery. When the courier reports a failed delivery (an NDR), the agent messages the customer in their own language, fixes the problem (new slot, corrected address, prepaid switch, return), writes the result back to the TMS exactly once, and shows everything to the ops desk in a live console.
+
+**Live demo:** https://ndr-rescue-pl8i.onrender.com (ops console on the first tab, a WhatsApp-style customer chat on the second)
+
+## How it works
+
+```
+ TMS NDR feed ──poll──► Poller ──► Orchestrator ──► Agent (state machine)
+ (open events)           │             │  ▲              │
+                         │             │  └── replies ───┤  rules first, model only as a fallback
+ Customer chat ──────────┼────────────►│                 ▼
+ /api/eval/* hooks       │             │          Understand (code) ──► Gemini classifier (masked text only)
+                         │             ▼
+                         │         Executor ──► idempotent write: key + ledger + read-back ──► TMS
+                         ▼             │
+                    Ops console ◄──────┘  per-shipment timeline, takeover, metrics
+```
+
+- **Agent (`src/agent.ts`)** is a pure state machine with one flow per failure reason. It returns replies and actions and never calls the TMS itself.
+- **Understanding (`src/understand.ts`)** reads each message with plain code: language, day, slot, yes/no, abuse, discount asks, and the address split. It is deterministic, free, and sends nothing anywhere.
+- **Model fallback (`src/gemini.ts`)** only runs for messages the rules cannot read. It classifies into fixed fields (intent, day offset, slot, language). It never writes customer-facing text and never touches the TMS. Code validates everything it returns.
+- **Executor (`src/executor.ts`)** performs each write against the TMS (see Idempotency below).
+- **Poller (`src/poller.ts`)** polls the open NDR feed (the webhook drops events), starts one conversation per new event, sends one reminder after 30 minutes of silence and hands the case to the desk after 60 more.
+- **Ops console (`public/index.html`)** has a live list with filters, the conversation, the shipment timeline, human takeover and metrics.
+
+## Flows
+
+| Reason code | What the agent does |
+|---|---|
+| Customer not reachable, future delivery requested | Asks for a day and slot, validates (today to 3 days ahead in IST, never Sunday), confirms back, books one re-attempt |
+| Address issue | Collects house number, landmark and pincode, checks the pincode with the TMS, confirms back, updates the address |
+| Customer refused | Offers a new slot or a return; if the customer says they never ordered it, confirms and marks RTO without arguing |
+| COD not ready | Offers a switch to prepaid (the TMS sends the payment link) or a new slot |
+| No reply | One reminder, then handover to the desk |
+
+Also handled in every flow: STOP opts out and nothing more is sent, abuse closes politely with an ops contact and no write, off-topic messages are steered back to the delivery, and discount or refund asks get a fixed no-promise reply.
+
+## Safety (enforced in code, not in a prompt)
+
+- **No promises of money.** Every outgoing message passes a filter covering refunds, discounts, cashback and free delivery in English, Hinglish, Hindi and Tamil. A test checks every template in every language.
+- **STOP** is checked before anything else, calls the opt-out endpoint once, and silences the bot.
+- **PII masking.** Phone numbers, emails, pincodes, long numbers and the customer's name are masked before any model prompt and in the logs. A customer's address is parsed by code and is never sent to a model; address conversations never call the model at all.
+- **The model cannot act.** It returns fixed enum fields. A Sunday or an out-of-range day it suggests is refused by the same date rules, and every outcome waits for the customer's confirmation before any write.
+- **Failure is safe.** If the model or the TMS is down, the bot never claims success: it tells the customer the team will confirm and hands the case to the desk.
+
+## Idempotency (the design that matters most)
+
+The TMS can apply a write and lose the response. Every write therefore carries a deterministic `Idempotency-Key` (`awb:action:hash(params)`, no timestamps), is recorded in a local ledger, and after any timeout or 5xx the shipment is **read back before any retry**. If the desired state is already there, the write is marked done instead of being repeated. Tests simulate lost responses and a repeated "yes" and assert exactly one booking.
+
+## Languages
+
+Detected per message (English, Hinglish in Roman script, Hindi in Devanagari, Tamil), and the reply follows the customer's latest message. Opening messages use the stored preference, else Tamil for Tamil Nadu cities, else English.
+
+## Evaluation
+
+`npx tsx scripts/eval.ts <path to sample_conversations.jsonl>` replays the 300 sample conversations in-process (no network, no model) and scores outcome, date and slot, address fields, opt-out behaviour and promise violations.
+
+Result: **300/300, zero promise violations**. Caveat: the rules were tuned against these samples, so this overstates accuracy on unseen phrasings. That gap is what the model fallback and the confirm-before-write step are for.
+
+## Run it
+
+```bash
+npm install
+cp .env.example .env     # or create .env with the variables below
+set -a; source .env; set +a
+EVAL_HOOKS=1 npm start   # http://localhost:3000
+npm test                 # 39 tests
+```
+
+| Variable | Purpose |
+|---|---|
+| `TMS_KEY`, `TMS_URL` | Sandbox API key and base URL (used by the chat screen and the poller) |
+| `EVAL_HOOKS=1` | Enables the two `/api/eval/...` test hooks |
+| `POLL=1`, `POLL_MAX`, `POLL_INTERVAL_S`, `REMIND_AFTER_MIN`, `HANDOVER_AFTER_MIN` | Turn on and tune the feed poller (off by default) |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Turn on the model fallback; `GEMINI_MODEL` may list several models separated by commas, tried in order |
+| `PORT` | Defaults to 3000 |
+
+## API
+
+- `POST /api/eval/conversations` with `{awb, tms_api_key}` returns `{conversation_id, messages}`.
+- `POST /api/eval/conversations/:id/messages` with `{text}` returns `{messages}` only after any write-back has finished.
+- Ops: `GET /api/conversations`, `GET /api/conversations/:id`, `POST .../takeover`, `POST .../ops-message`, `GET /api/metrics`, `GET /api/poller`, `POST /api/poller/run`, `GET /healthz`.
+
+## Trade-offs and known limits
+
+- **State is in memory.** A restart loses conversations and the local ledger. Double-booking is still prevented by the TMS idempotency key and the read-back, but the console history is lost. Production would use Postgres.
+- **The console has no login** (single tenant for the pilot) and should not be pointed at real customer data as it is.
+- **WhatsApp is simulated** by the web chat; real onboarding (templates, approval) is out of scope.
+- **Free-text places can reach the model.** Masking hides numbers and names, not place names in a sentence such as "deliver near the office in Koramangala". Free model tiers may train on prompts, which is one more reason the rules run first and address conversations skip the model.
+- **The webhook is not used** as a source because the TMS team says it drops events.
+- Hinglish and Tamil coverage in the rules is broad but not complete; unseen phrasings fall to the model, then to a safe default reply.
+
+## What to measure in week one
+
+Contacted %, resolved %, handover rate, time to resolve (median and p90), and the guard counters that must stay at zero: double-booked re-attempts, promises of money, messages after STOP. Review every handover and every wrong write-back with the desk, and compare the rescue rate against a holdout group that still gets calls.
+
+See `docs/discovery.md` for the problem, users, metrics, scope and risks.
