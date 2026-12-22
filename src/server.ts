@@ -3,10 +3,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Orchestrator } from "./orchestrator.js";
 import { Poller } from "./poller.js";
+import { makeGeminiLlm } from "./gemini.js";
 import { TmsClient } from "./tmsClient.js";
 import { RateLimiter } from "./rateLimiter.js";
 
-export function buildApp(orch = new Orchestrator(), makeTms = (key: string) => limiterFor(key), poller?: Poller) {
+export function buildApp(orch = new Orchestrator(), makeTms = (key: string) => limiterFor(key), poller?: Poller, llmStats?: unknown) {
   const app = express();
   app.use(express.json());
 
@@ -55,7 +56,7 @@ export function buildApp(orch = new Orchestrator(), makeTms = (key: string) => l
   });
   app.post("/api/conversations/:id/takeover", (q, res) => { try { orch.takeover(q.params.id); res.json({ ok: true }); } catch { res.sendStatus(404); } });
   app.post("/api/conversations/:id/ops-message", (q, res) => { try { orch.opsMessage(q.params.id, String(q.body?.text ?? "")); res.json({ ok: true }); } catch { res.sendStatus(404); } });
-  app.get("/api/metrics", (_q, res) => res.json(orch.metrics()));
+  app.get("/api/metrics", (_q, res) => res.json({ ...orch.metrics(), llm: llmStats ?? null }));
 
   // NDR feed poller (enabled with POLL=1): status, and a manual "poll now" for demos.
   app.get("/api/poller", (_q, res) => res.json(poller ? { enabled: true, ...poller.stats } : { enabled: false }));
@@ -76,7 +77,10 @@ function limiterFor(key: string) {
 }
 
 if (process.argv[1]?.endsWith("server.ts") || process.argv[1]?.endsWith("server.js")) {
-  const orch = new Orchestrator();
+  // Optional model fallback: switched on only when GEMINI_API_KEY is set.
+  const gemini = process.env.GEMINI_API_KEY ? makeGeminiLlm({ apiKey: process.env.GEMINI_API_KEY, model: process.env.GEMINI_MODEL }) : undefined;
+  if (gemini) console.log(`model fallback on (${gemini.model})`);
+  const orch = new Orchestrator(undefined, gemini?.llm);
   let poller: Poller | undefined;
   if (process.env.POLL === "1") {
     if (!process.env.TMS_KEY) console.error("POLL=1 needs TMS_KEY; poller not started");
@@ -91,5 +95,5 @@ if (process.argv[1]?.endsWith("server.ts") || process.argv[1]?.endsWith("server.
       console.log("poller started");
     }
   }
-  buildApp(orch, undefined, poller).listen(Number(process.env.PORT ?? 3000), () => console.log("listening"));
+  buildApp(orch, undefined, poller, gemini?.stats).listen(Number(process.env.PORT ?? 3000), () => console.log("listening"));
 }

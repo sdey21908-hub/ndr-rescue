@@ -23,7 +23,7 @@ export interface ConvState {
 export interface AgentDeps {
   now: () => Date;
   pincodeOk: (pincode: string) => Promise<boolean>;
-  llm?: (maskedText: string, reason: Reason) => Promise<Partial<Parsed>>; // optional fallback, receives masked text only
+  llm?: (maskedText: string, reason: Reason, now?: Date) => Promise<Partial<Parsed>>; // optional fallback, receives masked text only
 }
 export interface Step { state: ConvState; replies: string[]; actions: Action[] }
 
@@ -66,8 +66,13 @@ export async function handleMessage(prev: ConvState, text: string, deps: AgentDe
   const forAddress = s.reason === "ADDRESS_ISSUE";
   let p = parse(text, forAddress);
   if (p.lang) s.lang = p.lang;
-  if (deps.llm && !p.abuse && !p.discount && !p.notOrdered && !p.yes && !p.no && !p.prepaid && p.offset === undefined && !p.slot && !p.address.line1 && !p.address.pincode) {
-    p = { ...p, ...(await deps.llm(maskForModel(text, s), s.reason)) };
+  // Model fallback: only for messages the rules could not read, never for address conversations
+  // (the customer's address is parsed by code and must not leave the process), and only with masked text.
+  if (deps.llm && s.reason !== "ADDRESS_ISSUE" && !p.abuse && !p.discount && !p.notOrdered && !p.wantsReturn && !p.offTopic && !p.yes && !p.no && !p.prepaid && p.offset === undefined && !p.slot) {
+    let out: Partial<Parsed> = {};
+    try { out = await deps.llm(maskForModel(text, s), s.reason, deps.now()); } catch { /* model down: fall through to the safe default */ }
+    p = { ...p, ...out, lang: p.lang ?? out.lang ?? null };
+    if (p.lang) s.lang = p.lang;
   }
 
   if (p.abuse) { s.stage = "closed"; s.pending = null; actions.push({ type: "handover", why: "abusive_customer" }); say("close_polite"); return out(); }
