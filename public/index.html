@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NDR Rescue</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --mute:#6b7380; --line:#e3e6ea; --brand:#1f5eff; --ok:#16794c; --warn:#b45309; --bad:#b42318; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14171b; --card:#1c2026; --ink:#e8eaed; --mute:#98a1ad; --line:#2b313a; --brand:#6f9bff; --ok:#4cc38a; --warn:#f0a35a; --bad:#ff7b72; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:center; gap:16px; padding:12px 20px; background:var(--card); border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; }
+  nav button { border:0; background:none; color:var(--mute); font:inherit; padding:6px 10px; border-radius:6px; cursor:pointer; }
+  nav button.on { background:var(--bg); color:var(--ink); font-weight:600; }
+  main { padding:16px 20px; max-width:1300px; margin:0 auto; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin-bottom:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .card b { display:block; font-size:22px; }
+  .card span { color:var(--mute); font-size:12px; }
+  .grid { display:grid; grid-template-columns:minmax(300px,380px) 1fr; gap:14px; align-items:start; }
+  @media (max-width:800px) { .grid { grid-template-columns:1fr; } }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .panel h2 { font-size:13px; margin:0; padding:10px 12px; border-bottom:1px solid var(--line); color:var(--mute); text-transform:uppercase; letter-spacing:.04em; }
+  .filters { display:flex; gap:6px; padding:10px 12px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  input, select, textarea { font:inherit; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:6px 8px; }
+  .filters input { flex:1; min-width:110px; }
+  .list { max-height:62vh; overflow:auto; }
+  .row { padding:10px 12px; border-bottom:1px solid var(--line); cursor:pointer; }
+  .row:hover { background:var(--bg); }
+  .row.sel { background:var(--bg); box-shadow:inset 3px 0 0 var(--brand); }
+  .row .top { display:flex; justify-content:space-between; gap:8px; }
+  .row .sub { color:var(--mute); font-size:12px; }
+  .tag { font-size:11px; padding:1px 7px; border-radius:999px; border:1px solid var(--line); white-space:nowrap; }
+  .tag.ok { color:var(--ok); border-color:var(--ok); } .tag.warn { color:var(--warn); border-color:var(--warn); } .tag.bad { color:var(--bad); border-color:var(--bad); } .tag.live { color:var(--brand); border-color:var(--brand); }
+  .detail { display:grid; grid-template-columns:1fr 1fr; }
+  @media (max-width:1000px) { .detail { grid-template-columns:1fr; } }
+  .col { padding:12px; min-width:0; }
+  .col + .col { border-left:1px solid var(--line); }
+  .msgs { display:flex; flex-direction:column; gap:6px; max-height:46vh; overflow:auto; }
+  .b { max-width:88%; padding:7px 10px; border-radius:12px; white-space:pre-wrap; word-break:break-word; }
+  .b.customer { align-self:flex-end; background:var(--brand); color:#fff; }
+  .b.agent { align-self:flex-start; background:var(--bg); border:1px solid var(--line); }
+  .b.ops { align-self:flex-start; background:var(--ok); color:#fff; }
+  .meta { font-size:11px; color:var(--mute); margin:2px 2px 0; }
+  .tl { list-style:none; margin:0; padding:0; max-height:46vh; overflow:auto; }
+  .tl li { padding:5px 0; border-bottom:1px dashed var(--line); font-size:12px; }
+  .tl small { color:var(--mute); display:block; }
+  .tl code { color:var(--mute); word-break:break-all; }
+  .actions { display:flex; gap:6px; padding:10px 12px; border-top:1px solid var(--line); }
+  .actions input { flex:1; }
+  button.p { background:var(--brand); color:#fff; border:0; border-radius:6px; padding:6px 12px; font:inherit; cursor:pointer; }
+  button.s { background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:6px 12px; font:inherit; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  .empty { padding:30px; text-align:center; color:var(--mute); }
+  .chat { max-width:520px; margin:0 auto; }
+  .chat .msgs { max-height:60vh; padding:12px; min-height:280px; }
+  .chat .bar { display:flex; gap:6px; padding:10px 12px; border-top:1px solid var(--line); }
+  .chat .bar input { flex:1; }
+  .note { color:var(--mute); font-size:12px; padding:10px 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>NDR Rescue</h1>
+  <nav><button id="tab-ops" class="on">Ops console</button><button id="tab-chat">Customer chat</button></nav>
+</header>
+
+<main id="ops">
+  <div class="cards" id="metrics"></div>
+  <div class="grid">
+    <div class="panel">
+      <h2>Conversations</h2>
+      <div class="filters">
+        <input id="q" placeholder="Search AWB or brand">
+        <select id="f-status">
+          <option value="">All status</option><option value="active">Active</option><option value="resolved">Resolved</option>
+          <option value="desk">Needs desk</option><option value="taken">Taken over</option><option value="optout">Opted out</option>
+        </select>
+        <select id="f-reason">
+          <option value="">All reasons</option><option>CUSTOMER_NOT_REACHABLE</option><option>ADDRESS_ISSUE</option>
+          <option>FUTURE_DELIVERY_REQUESTED</option><option>CUSTOMER_REFUSED</option><option>COD_NOT_READY</option>
+        </select>
+      </div>
+      <div class="list" id="list"></div>
+    </div>
+    <div class="panel" id="detail"><div class="empty">Select a conversation</div></div>
+  </div>
+</main>
+
+<main id="chat" hidden>
+  <div class="panel chat">
+    <h2>Customer chat (simulates the WhatsApp channel)</h2>
+    <div class="filters"><input id="awb" placeholder="AWB, e.g. DLV9047100010" value=""><button class="p" id="start">Start</button></div>
+    <div class="msgs" id="cmsgs"><div class="empty">Enter an AWB of an open NDR and press Start.</div></div>
+    <div class="bar"><input id="ctext" placeholder="Type as the customer" disabled><button class="p" id="send" disabled>Send</button></div>
+    <div class="note">Try: "parso subah" then "haan", an address, "STOP", or "discount milega?".</div>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const api = async (path, opts) => { const r = await fetch(path, opts); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status); return r.json(); };
+const post = (path, body) => api(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) });
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const ago = (iso) => { const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000); return s < 60 ? Math.round(s) + "s ago" : s < 3600 ? Math.round(s / 60) + "m ago" : Math.round(s / 3600) + "h ago"; };
+const fmt = (s) => s == null ? "-" : s < 60 ? Math.round(s) + "s" : Math.round(s / 60) + "m";
+
+// status shown in the console, derived from outcome and flags
+function status(c) {
+  if (c.takenOver) return ["Taken over", "warn", "taken"];
+  if (c.outcome === "handover") return ["Needs desk", "bad", "desk"];
+  if (c.outcome === "opt_out") return ["Opted out", "", "optout"];
+  if (c.outcome) return ["Resolved: " + c.outcome, "ok", "resolved"];
+  return ["Active", "live", "active"];
+}
+
+let selected = null, convs = [];
+
+async function loadMetrics() {
+  const m = await api("/api/metrics"); const box = $("metrics"); box.replaceChildren();
+  for (const [label, val] of [["Contacted", m.contacted], ["Resolved", m.resolved], ["Rescued %", m.rescued_pct + "%"], ["Median time to resolve", fmt(m.median_seconds_to_resolve)], ["Handed to desk", m.handovers], ["Opt-outs", m.opt_outs]]) {
+    const c = el("div", "card"); c.append(el("b", "", String(val)), el("span", "", label)); box.append(c);
+  }
+}
+
+function renderList() {
+  const q = $("q").value.toLowerCase(), fs = $("f-status").value, fr = $("f-reason").value;
+  const rows = convs.filter((c) => (!q || (c.awb + " " + c.brand).toLowerCase().includes(q)) && (!fs || status(c)[2] === fs) && (!fr || c.reason === fr));
+  const list = $("list"); list.replaceChildren();
+  if (!rows.length) { list.append(el("div", "empty", "No conversations match.")); return; }
+  for (const c of rows) {
+    const [label, cls] = status(c);
+    const r = el("div", "row" + (c.id === selected ? " sel" : ""));
+    const top = el("div", "top"); top.append(el("b", "", c.awb), el("span", "tag " + cls, label));
+    r.append(top, el("div", "sub", c.brand + " · " + c.reason.replaceAll("_", " ").toLowerCase() + " · " + c.lang + " · " + ago(c.startedAt)));
+    r.onclick = () => { selected = c.id; renderList(); loadDetail(); };
+    list.append(r);
+  }
+}
+
+async function loadList() { convs = await api("/api/conversations"); renderList(); }
+
+async function loadDetail() {
+  if (!selected) return;
+  let d; try { d = await api("/api/conversations/" + selected); } catch { return; }
+  const box = $("detail");
+  // Skip the redraw when nothing changed, so typing in the desk box is never interrupted.
+  const sig = JSON.stringify([d.id, d.messages.length, d.timeline.length, d.takenOver, d.outcome]);
+  if (box.dataset.sig === sig) return;
+  const oldInput = box.querySelector(".actions input");
+  const draft = oldInput && box.dataset.id === d.id ? oldInput.value : "";
+  const hadFocus = !!oldInput && document.activeElement === oldInput;
+  box.dataset.sig = sig; box.dataset.id = d.id;
+  const keepScroll = box.querySelector(".msgs")?.scrollTop;
+  const [label, cls] = status(d);
+  const head = el("h2", "", d.awb + " · " + d.brand + " · "); head.append(el("span", "tag " + cls, label));
+  const msgs = el("div", "msgs");
+  for (const m of d.messages) {
+    const b = el("div", "b " + m.from, m.text); msgs.append(b, el("div", "meta", (m.from === "customer" ? "Customer" : m.from === "ops" ? "Desk agent" : "Bot") + " · " + ago(m.at)));
+    b.style.alignSelf = m.from === "customer" ? "flex-end" : "flex-start";
+  }
+  const left = el("div", "col"); left.append(msgs);
+  const tl = el("ul", "tl");
+  for (const t of d.timeline) {
+    const li = el("li"); li.append(el("b", "", t.event.replaceAll("_", " ")));
+    li.append(el("small", "", new Date(t.at).toLocaleTimeString()));
+    if (t.detail !== undefined) li.append(el("code", "", JSON.stringify(t.detail)));
+    tl.append(li);
+  }
+  const right = el("div", "col"); right.append(el("div", "sub", "Shipment timeline"), tl);
+  const detail = el("div", "detail"); detail.append(left, right);
+
+  const actions = el("div", "actions");
+  const take = el("button", "s", d.takenOver ? "You have this conversation" : "Take over"); take.disabled = d.takenOver;
+  take.onclick = async () => { await post("/api/conversations/" + d.id + "/takeover"); refresh(); };
+  const inp = el("input"); inp.placeholder = "Message the customer as the desk (takes over)";
+  const send = el("button", "p", "Send");
+  send.onclick = async () => { if (!inp.value.trim()) return; await post("/api/conversations/" + d.id + "/ops-message", { text: inp.value.trim() }); inp.value = ""; refresh(); };
+  inp.onkeydown = (e) => { if (e.key === "Enter") send.click(); };
+  actions.append(take, inp, send);
+
+  inp.value = draft;
+  box.replaceChildren(head, detail, actions);
+  if (hadFocus) { inp.focus(); inp.setSelectionRange(draft.length, draft.length); }
+  const m2 = box.querySelector(".msgs"); m2.scrollTop = keepScroll != null && keepScroll < m2.scrollHeight - m2.clientHeight - 40 ? keepScroll : m2.scrollHeight;
+}
+
+async function refresh() { try { await Promise.all([loadMetrics(), loadList()]); await loadDetail(); } catch (e) { console.error(e); } }
+
+// ---- Customer chat ----
+let chatId = null;
+async function renderChat() {
+  if (!chatId) return;
+  const d = await api("/api/conversations/" + chatId); const box = $("cmsgs"); box.replaceChildren();
+  for (const m of d.messages) { const b = el("div", "b " + m.from, m.text); b.style.alignSelf = m.from === "customer" ? "flex-end" : "flex-start"; box.append(b); }
+  box.scrollTop = box.scrollHeight;
+}
+$("start").onclick = async () => {
+  const awb = $("awb").value.trim(); if (!awb) return;
+  $("start").disabled = true;
+  try { const r = await post("/api/chat/start", { awb }); chatId = r.conversation_id; $("ctext").disabled = false; $("send").disabled = false; await renderChat(); }
+  catch (e) { const box = $("cmsgs"); box.replaceChildren(el("div", "empty", "Could not start: " + e.message)); }
+  $("start").disabled = false;
+};
+async function sendChat() {
+  const t = $("ctext").value.trim(); if (!t || !chatId) return; $("ctext").value = "";
+  try { await post("/api/chat/" + chatId + "/message", { text: t }); } catch (e) { alert(e.message); }
+  await renderChat();
+}
+$("send").onclick = sendChat; $("ctext").onkeydown = (e) => { if (e.key === "Enter") sendChat(); };
+
+// ---- Tabs and polling ----
+$("tab-ops").onclick = () => { $("ops").hidden = false; $("chat").hidden = true; $("tab-ops").className = "on"; $("tab-chat").className = ""; refresh(); };
+$("tab-chat").onclick = () => { $("ops").hidden = true; $("chat").hidden = false; $("tab-chat").className = "on"; $("tab-ops").className = ""; };
+for (const id of ["q", "f-status", "f-reason"]) $(id).oninput = renderList;
+refresh();
+setInterval(() => { if (!$("ops").hidden) refresh(); else renderChat().catch(() => {}); }, 3000);
+</script>
+</body>
+</html>

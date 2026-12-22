@@ -1,11 +1,16 @@
 import express from "express";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { Orchestrator } from "./orchestrator.js";
+import { Poller } from "./poller.js";
 import { TmsClient } from "./tmsClient.js";
 import { RateLimiter } from "./rateLimiter.js";
 
-export function buildApp(orch = new Orchestrator(), makeTms = (key: string) => limiterFor(key)) {
+export function buildApp(orch = new Orchestrator(), makeTms = (key: string) => limiterFor(key), poller?: Poller) {
   const app = express();
   app.use(express.json());
+
+  app.get("/healthz", (_q, res) => res.json({ ok: true, conversations: orch.convs.size, eval_hooks: process.env.EVAL_HOOKS === "1" }));
 
   // Test hooks used by the organisers' automated tests (enabled with EVAL_HOOKS=1).
   if (process.env.EVAL_HOOKS === "1") {
@@ -23,12 +28,44 @@ export function buildApp(orch = new Orchestrator(), makeTms = (key: string) => l
     });
   }
 
+  // Customer chat screen. Uses the server's own TMS key (TMS_KEY) unless one is passed.
+  app.post("/api/chat/start", async (req, res) => {
+    try {
+      const awb = String(req.body?.awb ?? "").trim();
+      const key = String(req.body?.tms_api_key || process.env.TMS_KEY || "");
+      if (!awb) return res.status(400).json({ error: "awb required" });
+      if (!key) return res.status(500).json({ error: "TMS_KEY is not set on the server" });
+      const { conv } = await orch.start(awb, makeTms(key));
+      res.json({ conversation_id: conv.id });
+    } catch (e) { res.status(502).json({ error: String((e as Error).message) }); }
+  });
+  app.post("/api/chat/:id/message", async (req, res) => {
+    try { await orch.message(req.params.id, String(req.body?.text ?? "")); res.json({ ok: true }); }
+    catch (e) { res.status(404).json({ error: String((e as Error).message) }); }
+  });
+
   // Ops console API.
-  app.get("/api/conversations", (_q, res) => res.json([...orch.convs.values()].map((c) => ({ id: c.id, awb: c.awb, brand: c.brand, stage: c.state.stage, reason: c.state.reason, outcome: c.outcome ?? null, takenOver: c.takenOver, startedAt: c.startedAt, resolvedAt: c.resolvedAt ?? null }))));
-  app.get("/api/conversations/:id", (q, res) => { const c = orch.convs.get(q.params.id); c ? res.json({ id: c.id, awb: c.awb, messages: c.messages, timeline: c.timeline, takenOver: c.takenOver, outcome: c.outcome ?? null }) : res.sendStatus(404); });
-  app.post("/api/conversations/:id/takeover", (q, res) => { orch.takeover(q.params.id); res.json({ ok: true }); });
-  app.post("/api/conversations/:id/ops-message", (q, res) => { orch.opsMessage(q.params.id, String(q.body?.text ?? "")); res.json({ ok: true }); });
+  app.get("/api/conversations", (_q, res) => res.json([...orch.convs.values()].map((c) => ({
+    id: c.id, awb: c.awb, brand: c.brand, city: c.city, lang: c.state.lang, stage: c.state.stage, reason: c.state.reason,
+    outcome: c.outcome ?? null, takenOver: c.takenOver, startedAt: c.startedAt, resolvedAt: c.resolvedAt ?? null, messageCount: c.messages.length,
+  })).reverse()));
+  app.get("/api/conversations/:id", (q, res) => {
+    const c = orch.convs.get(q.params.id);
+    c ? res.json({ id: c.id, awb: c.awb, brand: c.brand, reason: c.state.reason, lang: c.state.lang, messages: c.messages, timeline: c.timeline, takenOver: c.takenOver, outcome: c.outcome ?? null }) : res.sendStatus(404);
+  });
+  app.post("/api/conversations/:id/takeover", (q, res) => { try { orch.takeover(q.params.id); res.json({ ok: true }); } catch { res.sendStatus(404); } });
+  app.post("/api/conversations/:id/ops-message", (q, res) => { try { orch.opsMessage(q.params.id, String(q.body?.text ?? "")); res.json({ ok: true }); } catch { res.sendStatus(404); } });
   app.get("/api/metrics", (_q, res) => res.json(orch.metrics()));
+
+  // NDR feed poller (enabled with POLL=1): status, and a manual "poll now" for demos.
+  app.get("/api/poller", (_q, res) => res.json(poller ? { enabled: true, ...poller.stats } : { enabled: false }));
+  app.post("/api/poller/run", async (_q, res) => {
+    if (!poller) return res.status(400).json({ error: "poller is not enabled (start the server with POLL=1)" });
+    await poller.cycle(); res.json({ enabled: true, ...poller.stats });
+  });
+
+  // Static UI: ops console + customer chat (public/index.html).
+  app.use(express.static(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public")));
   return app;
 }
 
@@ -39,5 +76,20 @@ function limiterFor(key: string) {
 }
 
 if (process.argv[1]?.endsWith("server.ts") || process.argv[1]?.endsWith("server.js")) {
-  buildApp().listen(Number(process.env.PORT ?? 3000), () => console.log("listening"));
+  const orch = new Orchestrator();
+  let poller: Poller | undefined;
+  if (process.env.POLL === "1") {
+    if (!process.env.TMS_KEY) console.error("POLL=1 needs TMS_KEY; poller not started");
+    else {
+      const min = (name: string, dflt: number) => Number(process.env[name] ?? dflt) * 60_000;
+      poller = new Poller(orch, limiterFor(process.env.TMS_KEY), {
+        intervalMs: Number(process.env.POLL_INTERVAL_S ?? 60) * 1000,
+        maxNewPerPoll: Number(process.env.POLL_MAX ?? 20),
+        remindAfterMs: min("REMIND_AFTER_MIN", 30), handoverAfterMs: min("HANDOVER_AFTER_MIN", 60),
+      });
+      poller.start();
+      console.log("poller started");
+    }
+  }
+  buildApp(orch, undefined, poller).listen(Number(process.env.PORT ?? 3000), () => console.log("listening"));
 }
