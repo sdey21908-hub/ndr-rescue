@@ -44,10 +44,10 @@ test("network error, 429 and garbage output all return {} and are counted", asyn
     async () => ok("this is not json"),
   ];
   for (const f of bad) {
-    const g = makeGeminiLlm({ apiKey: "k", fetchImpl: f as any });
+    const g = makeGeminiLlm({ apiKey: "k", retryDelayMs: 0, fetchImpl: f as any });
     assert.deepEqual(await g.llm("kuch bhi", "CUSTOMER_REFUSED"), {});
   }
-  const g = makeGeminiLlm({ apiKey: "k", fetchImpl: bad[1] as any });
+  const g = makeGeminiLlm({ apiKey: "k", retryDelayMs: 0, fetchImpl: bad[1] as any });
   await g.llm("x", "CUSTOMER_REFUSED");
   assert.equal(g.stats.errors, 1); assert.match(g.stats.lastError ?? "", /429/);
 });
@@ -99,4 +99,22 @@ test("model outage: no crash, safe default reply, no write", async () => {
   const deps: AgentDeps = { now: () => MON, pincodeOk: async () => true, llm: async () => { throw new Error("boom"); } };
   const r = await handleMessage(startConversation(ev("CUSTOMER_NOT_REACHABLE")).state, "bhaiya jab time mile baat karna", deps);
   assert.equal(r.actions.length, 0); assert.equal(r.replies.length, 1);
+});
+
+test("one retry on a temporary 503, then the answer is used", async () => {
+  let n = 0;
+  const g = makeGeminiLlm({ apiKey: "k", retryDelayMs: 0, fetchImpl: (async () => (++n === 1 ? { ok: false, status: 503, text: async () => "high demand" } : ok({ intent: "abuse", day_offset: -1, slot: "none", language: "hinglish" }))) as any });
+  assert.deepEqual(await g.llm("x", "CUSTOMER_REFUSED"), { abuse: true, lang: "hinglish" });
+  assert.equal(n, 2); assert.equal(g.stats.errors, 0);
+});
+
+test("a persistent 503 is tried twice and no more; a 404 is not retried", async () => {
+  let n = 0;
+  const down = makeGeminiLlm({ apiKey: "k", retryDelayMs: 0, fetchImpl: (async () => { n++; return { ok: false, status: 503, text: async () => "high demand" }; }) as any });
+  assert.deepEqual(await down.llm("x", "CUSTOMER_REFUSED"), {});
+  assert.equal(n, 2); assert.equal(down.stats.errors, 1);
+  let m = 0;
+  const wrong = makeGeminiLlm({ apiKey: "k", retryDelayMs: 0, fetchImpl: (async () => { m++; return { ok: false, status: 404, text: async () => "no such model" }; }) as any });
+  await wrong.llm("x", "CUSTOMER_REFUSED");
+  assert.equal(m, 1);
 });

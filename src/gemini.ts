@@ -5,7 +5,7 @@ import type { Parsed } from "./understand.js";
 import type { Reason } from "./agent.js";
 import { istToday, isoDate } from "./dates.js";
 
-export interface GeminiOptions { apiKey: string; model?: string; timeoutMs?: number; fetchImpl?: typeof fetch }
+export interface GeminiOptions { apiKey: string; model?: string; timeoutMs?: number; retryDelayMs?: number; fetchImpl?: typeof fetch }
 
 const INTENTS = ["reschedule", "prepaid", "return", "not_ordered", "discount", "abuse", "off_topic", "yes", "no", "unclear"];
 const SLOTS = ["morning", "afternoon", "evening"];
@@ -67,17 +67,20 @@ export function makeGeminiLlm(o: GeminiOptions) {
     try {
       const today = istToday(now);
       const weekday = today.toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" });
-      const res = await doFetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-goog-api-key": o.apiKey },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: SYSTEM }] },
-          contents: [{ role: "user", parts: [{ text: `Today is ${weekday} ${isoDate(today)} (IST). Open issue: ${reason}.\nCustomer message: ${maskedText}` }] }],
-          generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: SCHEMA },
-        }),
-        signal: AbortSignal.timeout(o.timeoutMs ?? 8000),
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      const body = JSON.stringify({
+        systemInstruction: { parts: [{ text: SYSTEM }] },
+        contents: [{ role: "user", parts: [{ text: `Today is ${weekday} ${isoDate(today)} (IST). Open issue: ${reason}.\nCustomer message: ${maskedText}` }] }],
+        generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: SCHEMA },
       });
-      if (!res.ok) throw new Error(`Gemini ${res.status}: ${(await res.text()).slice(0, 160)}`);
+      // One retry for temporary trouble (429 / 500 / 503 "high demand"); anything else fails straight away.
+      let res!: Response;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        res = await doFetch(url, { method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": o.apiKey }, body, signal: AbortSignal.timeout(o.timeoutMs ?? 8000) });
+        if (res.ok || ![429, 500, 503].includes(res.status) || attempt === 1) break;
+        await new Promise((r) => setTimeout(r, o.retryDelayMs ?? 500));
+      }
+      if (!res.ok) throw new Error(`Gemini ${res.status}: ${(await res.text()).replace(/\s+/g, " ").slice(0, 300)}`);
       const data: any = await res.json();
       stats.promptTokens += data.usageMetadata?.promptTokenCount ?? 0;
       stats.outputTokens += (data.usageMetadata?.candidatesTokenCount ?? 0) + (data.usageMetadata?.thoughtsTokenCount ?? 0);
