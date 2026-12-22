@@ -55,13 +55,21 @@ export async function handleMessage(prev: ConvState, text: string, deps: AgentDe
   const say = (k: Key, v: Record<string, string> = {}) => replies.push(render(s.lang, k, v));
   const out = (): Step => ({ state: s, replies: replies.filter((r) => !violatesPromise(r)), actions });
 
-  if (["done", "closed", "opted_out", "handover"].includes(s.stage)) return out();
-
-  // 1. STOP is handled in code before anything else.
-  if (isStop(text)) {
+  // 0. STOP always wins, even after the conversation is finished: the opt-out must reach the TMS.
+  if (s.stage !== "opted_out" && isStop(text)) {
     const p0 = parse(text, false); if (p0.lang) s.lang = p0.lang;
     s.stage = "opted_out"; s.pending = null; actions.push({ type: "opt_out" }); say("stop_ack"); return out();
   }
+  // A customer who corrects the slot after a booked re-attempt reopens the conversation; it goes through
+  // confirm again and the executor writes a new re-attempt (different params, so a different idempotency key).
+  if (s.stage === "done" && s.reason !== "ADDRESS_ISSUE" && s.collected.date && s.collected.slot) {
+    const q = parse(text, false);
+    if ((q.offset !== undefined || q.slot) && !q.abuse && !q.discount && !q.notOrdered && !q.wantsReturn) {
+      s.stage = "awaiting_info"; s.reminderSent = false;
+    }
+  }
+  if (["done", "closed", "opted_out", "handover"].includes(s.stage)) return out();
+
 
   const forAddress = s.reason === "ADDRESS_ISSUE";
   let p = parse(text, forAddress);
