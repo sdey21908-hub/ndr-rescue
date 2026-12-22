@@ -110,11 +110,39 @@ test("one retry on a temporary 503, then the answer is used", async () => {
 
 test("a persistent 503 is tried twice and no more; a 404 is not retried", async () => {
   let n = 0;
-  const down = makeGeminiLlm({ apiKey: "k", retryDelayMs: 0, fetchImpl: (async () => { n++; return { ok: false, status: 503, text: async () => "high demand" }; }) as any });
+  const down = makeGeminiLlm({ apiKey: "k", model: "only", retryDelayMs: 0, fetchImpl: (async () => { n++; return { ok: false, status: 503, text: async () => "high demand" }; }) as any });
   assert.deepEqual(await down.llm("x", "CUSTOMER_REFUSED"), {});
   assert.equal(n, 2); assert.equal(down.stats.errors, 1);
   let m = 0;
-  const wrong = makeGeminiLlm({ apiKey: "k", retryDelayMs: 0, fetchImpl: (async () => { m++; return { ok: false, status: 404, text: async () => "no such model" }; }) as any });
+  const wrong = makeGeminiLlm({ apiKey: "k", model: "only", retryDelayMs: 0, fetchImpl: (async () => { m++; return { ok: false, status: 404, text: async () => "no such model" }; }) as any });
   await wrong.llm("x", "CUSTOMER_REFUSED");
   assert.equal(m, 1);
+});
+
+test("a busy first model falls back to the second, and the answer is used", async () => {
+  const urls: string[] = [];
+  const g = makeGeminiLlm({ apiKey: "k", model: "busy, backup", retryDelayMs: 0, fetchImpl: (async (url: string) => {
+    urls.push(url);
+    return url.includes("models/busy:") ? { ok: false, status: 503, text: async () => "high demand" } : ok({ intent: "yes", day_offset: -1, slot: "none", language: "hinglish" });
+  }) as any });
+  assert.deepEqual(await g.llm("ji bilkul", "CUSTOMER_REFUSED"), { yes: true, lang: "hinglish" });
+  assert.equal(urls.length, 3); // busy, busy again (the one retry), then backup
+  assert.ok(urls[2].includes("models/backup:"));
+  assert.deepEqual(g.stats.byModel, { backup: 1 }); assert.equal(g.stats.errors, 0);
+});
+
+test("a wrong first model name (404) falls back straight away without retrying it", async () => {
+  const urls: string[] = [];
+  const g = makeGeminiLlm({ apiKey: "k", model: "typo,good", retryDelayMs: 0, fetchImpl: (async (url: string) => {
+    urls.push(url);
+    return url.includes("models/typo:") ? { ok: false, status: 404, text: async () => "not found" } : ok({ intent: "prepaid", day_offset: -1, slot: "none", language: "en" });
+  }) as any });
+  assert.deepEqual(await g.llm("can I pay online", "COD_NOT_READY"), { prepaid: true, lang: "en" });
+  assert.equal(urls.length, 2);
+});
+
+test("when every model fails the call still returns {} and records the last error", async () => {
+  const g = makeGeminiLlm({ apiKey: "k", model: "a,b", retryDelayMs: 0, fetchImpl: (async () => ({ ok: false, status: 503, text: async () => "high demand" })) as any });
+  assert.deepEqual(await g.llm("x", "CUSTOMER_REFUSED"), {});
+  assert.equal(g.stats.errors, 1); assert.match(g.stats.lastError ?? "", /503 \(b\)/);
 });
