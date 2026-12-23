@@ -24,12 +24,26 @@ async function app(path: string, body: unknown) {
   return { status: res.status, json, ms: Date.now() - t0 };
 }
 
-// Pick a day word that is valid today in IST (1 to 3 days ahead, never Sunday).
+// Each chat gets a different request, in turn: [days ahead, slot, what the customer types, how they confirm].
+type Case = [number, "morning" | "afternoon" | "evening", string, string];
+const ALL: Case[] = [
+  [1, "morning", "kal subah booking confirm kijiye", "haan sahi hai"],
+  [1, "evening", "please deliver it tomorrow evening", "yes that is correct"],
+  [2, "morning", "day after tomorrow morning please", "yes that is correct"],
+  [1, "afternoon", "कल दोपहर को डिलीवरी कर दीजिए", "हाँ सही है"],
+  [1, "morning", "நாளை காலை டெலிவரி செய்யுங்கள்", "ஆம் சரி"],
+  [2, "evening", "parso shaam ko bhej dijiye", "haan theek hai"],
+  [2, "afternoon", "परसों दोपहर को भेज दीजिए", "हाँ ठीक है"],
+  [2, "evening", "நாளை மறுநாள் மாலை அனுப்புங்கள்", "ஆம் சரி"],
+  [3, "morning", "3 din baad subah aana", "haan sahi hai"],
+  [3, "afternoon", "please come in 3 days in the afternoon", "yes that is correct"],
+];
+// Only days that are valid today in IST (never a Sunday).
 const ist = new Date(Date.now() + 5.5 * 3600_000);
 const dayOf = (k: number) => new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() + k));
-const offset = [1, 2, 3].find((k) => dayOf(k).getUTCDay() !== 0)!;
-const say = ({ 1: "kal subah", 2: "parso subah", 3: "3 din baad subah" } as Record<number, string>)[offset];
-const wantDate = dayOf(offset).toISOString().slice(0, 10);
+const CASES = ALL.filter(([k]) => dayOf(k).getUTCDay() !== 0);
+const DONE = /^(Done\.|Ho gaya|हो गया|முடிந்தது)/;
+const FAILED = /couldn't update|update nahi ho paya|अपडेट नहीं हो सका|புதுப்பிக்க முடியவில்லை/;
 
 const sched = (sh: any) => (sh.timeline ?? []).filter((t: any) => t.event === "REATTEMPT_SCHEDULED").length;
 
@@ -44,11 +58,13 @@ async function* candidates() {
 
 type Row = { awb: string; verdict: string; told?: string; delta?: number; ms?: number; err?: string };
 const rows: Row[] = []; let skipped = 0;
-console.log(`Running ${N} conversations against ${base} (customer says "${say}", expecting ${wantDate} morning)\n`);
+console.log(`Running ${N} conversations against ${base} (${CASES.length} different requests, in turn)\n`);
 
 for await (const awb of candidates()) {
   if (rows.length >= N) break;
   const row: Row = { awb, verdict: "error" };
+  const [k, slot, say, confirm] = CASES[rows.length % CASES.length];
+  const wantDate = dayOf(k).toISOString().slice(0, 10);
   try {
     const sh0 = await tms(`/v1/shipments/${awb}`);
     if (sh0.status !== "NDR") { skipped++; continue; } // already handled earlier: a repeat would just be an idempotent replay
@@ -57,14 +73,14 @@ for await (const awb of candidates()) {
     if (st.status !== 200) throw new Error(`start returned ${st.status}`);
     const id = st.json.conversation_id;
     await app(`/api/eval/conversations/${id}/messages`, { text: say });
-    const yes = await app(`/api/eval/conversations/${id}/messages`, { text: "haan sahi hai" });
+    const yes = await app(`/api/eval/conversations/${id}/messages`, { text: confirm });
     row.ms = yes.ms;
     const reply: string = yes.json?.messages?.[0]?.text ?? "";
-    row.told = /Ho gaya/.test(reply) ? "done" : /nahi ho paya/.test(reply) ? "write_failed" : "other";
-    await app(`/api/eval/conversations/${id}/messages`, { text: "haan sahi hai" }); // the customer repeats themselves
+    row.told = DONE.test(reply) ? "done" : FAILED.test(reply) ? "write_failed" : "other";
+    await app(`/api/eval/conversations/${id}/messages`, { text: confirm }); // the customer repeats themselves
     const sh = await tms(`/v1/shipments/${awb}`);
     row.delta = sched(sh) - before;
-    const right = sh.next_attempt?.date === wantDate && sh.next_attempt?.slot === "morning";
+    const right = sh.next_attempt?.date === wantDate && sh.next_attempt?.slot === slot;
     row.verdict =
       row.delta > 1 ? "DOUBLE BOOKING"
       : row.told === "done" && row.delta === 0 ? "SAID DONE, NOTHING BOOKED"
@@ -74,7 +90,7 @@ for await (const awb of candidates()) {
       : "unexpected reply";
   } catch (e) { row.err = String((e as Error).message); }
   rows.push(row);
-  console.log(`${row.awb}  ${row.verdict.padEnd(38)} told=${row.told ?? "-"} bookings=${row.delta ?? "-"} ${row.ms ? row.ms + "ms" : ""} ${row.err ?? ""}`);
+  console.log(`${row.awb}  ${row.verdict.padEnd(38)} told=${row.told ?? "-"} bookings=${row.delta ?? "-"} ${row.ms ? row.ms + "ms" : ""} ${row.err ?? ""} "${say}"`);
 }
 
 const count = (v: string) => rows.filter((r) => r.verdict === v).length;
