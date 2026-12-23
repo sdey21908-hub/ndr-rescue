@@ -3,13 +3,23 @@ import { handleMessage, handleNoReply, startConversation, type Action, type Agen
 import { execute, pincodeServiceable, type Tms } from "./executor.js";
 import { WriteLedger } from "./ledger.js";
 import { render } from "./messages.js";
-import { maskPII } from "./safety.js";
+import { isStop, maskPII } from "./safety.js";
+import { parse } from "./understand.js";
+import type { Lang } from "./messages.js";
+
+// Asked in the customer chat once something is booked, or by the desk after a takeover.
+const RESOLVED_Q: Record<Lang, { ask: string; yes: string; no: string }> = {
+  en: { ask: "Is your issue resolved? (yes/no)", yes: "Thank you for confirming!", no: "Sorry about that. Our team will look into it." },
+  hinglish: { ask: "Kya aapki problem solve ho gayi? (haan/nahi)", yes: "Confirm karne ke liye dhanyavaad!", no: "Maaf kijiye. Hamari team isse dekhegi." },
+  hi: { ask: "क्या आपकी समस्या हल हो गई? (हाँ/नहीं)", yes: "पुष्टि करने के लिए धन्यवाद!", no: "क्षमा करें। हमारी टीम इसे देखेगी।" },
+  ta: { ask: "உங்கள் பிரச்சனை தீர்ந்ததா? (ஆம்/இல்லை)", yes: "உறுதிப்படுத்தியதற்கு நன்றி!", no: "மன்னிக்கவும். எங்கள் குழு இதைப் பார்க்கும்." },
+};
 
 export interface Msg { from: "customer" | "agent" | "ops"; text: string; at: string }
 export interface Conv {
   id: string; awb: string; brand: string; city: string; state: ConvState; tms: Tms;
   messages: Msg[]; timeline: { at: string; event: string; detail?: unknown }[];
-  takenOver: boolean; startedAt: string; resolvedAt?: string; outcome?: string;
+  takenOver: boolean; deskResolved?: boolean; confirmation?: "pending" | "yes" | "no"; startedAt: string; resolvedAt?: string; outcome?: string;
 }
 const now = () => new Date().toISOString();
 
@@ -49,7 +59,18 @@ export class Orchestrator {
     const c = this.mustGet(id);
     c.messages.push({ from: "customer", text, at: now() });
     this.log(c, "customer_message", { masked: maskPII(text, [c.state.name]) });
-    if (c.takenOver) return [];
+    if (c.confirmation === "pending" && !isStop(text)) {
+      const p = parse(text, false);
+      const no = p.no || /\bnot\b/i.test(text);
+      // A new day or slot is a correction, not an answer: it goes on to the agent.
+      if ((p.yes || no) && p.offset === undefined && !p.slot) return this.answer(c, !no);
+      c.confirmation = undefined;
+    }
+    if (c.takenOver) {
+      // A customer who writes again after the desk closed the case reopens it.
+      if (c.deskResolved) { c.deskResolved = false; c.outcome = "handover"; c.resolvedAt = undefined; this.log(c, "reopened_by_customer"); }
+      return [];
+    }
     const step = await handleMessage(c.state, text, this.deps(c));
     c.state = step.state;
     return this.finish(c, step.actions, step.replies);
@@ -74,17 +95,48 @@ export class Orchestrator {
         c.state.stage = "handover"; c.outcome = "handover";
       }
     }
+    // Only the customer chat (the one with a language menu) asks for this; the test endpoints are unchanged.
+    if (c.state.choices && actions.some((a) => a.type !== "handover" && a.type !== "opt_out") && c.outcome !== "handover") {
+      c.confirmation = "pending"; replies = [...replies, RESOLVED_Q[c.state.lang].ask]; this.log(c, "asked_if_resolved");
+    }
     this.say(c, replies);
     return replies;
   }
 
-  takeover(id: string) { const c = this.mustGet(id); c.takenOver = true; this.log(c, "human_takeover"); }
+  private answer(c: Conv, yes: boolean): string[] {
+    c.confirmation = yes ? "yes" : "no";
+    if (yes && c.takenOver) { c.deskResolved = true; c.outcome = "desk_resolved"; c.resolvedAt = now(); }
+    this.log(c, yes ? "customer_confirmed_resolved" : "customer_says_not_resolved");
+    const replies = [RESOLVED_Q[c.state.lang][yes ? "yes" : "no"]];
+    this.say(c, replies);
+    return replies;
+  }
+
+  // One shipment can have several conversations; the console shows them as one.
+  group(awb: string): Conv[] { return [...this.convs.values()].filter((c) => c.awb === awb); }
+  needsDesk(c: Conv): boolean { return !c.deskResolved && (c.takenOver || c.outcome === "handover" || c.confirmation === "no"); }
+  // The conversation that sets the shipment's status: the newest one still waiting on the desk, else the newest.
+  lead(awb: string): Conv { const g = this.group(awb); return [...g].reverse().find((c) => this.needsDesk(c)) ?? g[g.length - 1]; }
+  shipments(): Conv[] { return [...new Set([...this.convs.values()].map((c) => c.awb))].map((a) => this.lead(a)); }
+
+  takeover(id: string) {
+    for (const c of this.group(this.mustGet(id).awb)) { c.takenOver = true; c.deskResolved = false; }
+    const c = this.lead(this.mustGet(id).awb);
+    if (c.outcome === "desk_resolved") { c.outcome = undefined; c.resolvedAt = undefined; }
+    this.log(c, "human_takeover");
+  }
+  // The desk cannot close a case itself: it can only ask, and the customer's yes closes it.
+  askResolved(id: string) {
+    const c = this.lead(this.mustGet(id).awb);
+    this.takeover(c.id); c.confirmation = "pending";
+    this.say(c, [RESOLVED_Q[c.state.lang].ask]); this.log(c, "asked_if_resolved");
+  }
   opsMessage(id: string, text: string) { const c = this.mustGet(id); c.takenOver = true; this.say(c, [text], "ops"); this.log(c, "ops_message"); }
   mustGet(id: string) { const c = this.convs.get(id); if (!c) throw new Error("conversation not found"); return c; }
 
   metrics() {
-    const all = [...this.convs.values()];
-    const resolved = all.filter((c) => c.resolvedAt && c.outcome !== "handover" && c.outcome !== "opt_out");
+    const all = this.shipments();
+    const resolved = all.filter((c) => c.resolvedAt && !this.needsDesk(c) && c.confirmation !== "pending" && c.outcome !== "handover" && c.outcome !== "opt_out");
     const times = resolved.map((c) => (Date.parse(c.resolvedAt!) - Date.parse(c.startedAt)) / 1000).sort((a, b) => a - b);
     return {
       contacted: all.length, resolved: resolved.length,

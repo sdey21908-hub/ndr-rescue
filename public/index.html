@@ -109,6 +109,9 @@ const fmt = (s) => s == null ? "-" : s < 60 ? Math.round(s) + "s" : Math.round(s
 
 // status shown in the console, derived from outcome and flags
 function status(c) {
+  if (c.confirmation === "pending") return ["Awaiting customer", "warn", "active"];
+  if (c.confirmation === "no") return ["Not resolved", "bad", "desk"];
+  if (c.outcome === "desk_resolved") return ["Resolved: confirmed", "ok", "resolved"];
   if (c.takenOver) return ["Taken over", "warn", "taken"];
   if (c.outcome === "handover") return ["Needs desk", "bad", "desk"];
   if (c.outcome === "opt_out") return ["Opted out", "", "optout"];
@@ -140,14 +143,14 @@ function renderList() {
   }
 }
 
-async function loadList() { convs = await api("/api/conversations"); renderList(); }
+async function loadList() { convs = await api("/api/conversations"); const cur = convs.find((c) => c.ids.includes(selected)); if (cur) selected = cur.id; renderList(); }
 
 async function loadDetail() {
   if (!selected) return;
   let d; try { d = await api("/api/conversations/" + selected); } catch { return; }
   const box = $("detail");
   // Skip the redraw when nothing changed, so typing in the desk box is never interrupted.
-  const sig = JSON.stringify([d.id, d.messages.length, d.timeline.length, d.takenOver, d.outcome]);
+  const sig = JSON.stringify([d.id, d.messages.length, d.timeline.length, d.takenOver, d.outcome, d.confirmation]);
   if (box.dataset.sig === sig) return;
   const oldInput = box.querySelector(".actions input");
   const draft = oldInput && box.dataset.id === d.id ? oldInput.value : "";
@@ -179,7 +182,13 @@ async function loadDetail() {
   const send = el("button", "p", "Send");
   send.onclick = async () => { if (!inp.value.trim()) return; await post("/api/conversations/" + d.id + "/ops-message", { text: inp.value.trim() }); inp.value = ""; refresh(); };
   inp.onkeydown = (e) => { if (e.key === "Enter") send.click(); };
-  actions.append(take, inp, send);
+  actions.append(take);
+  if (status(d)[2] === "taken" || status(d)[2] === "desk") {
+    const done = el("button", "s", "Ask if resolved");
+    done.onclick = async () => { await post("/api/conversations/" + d.id + "/ask-resolved"); refresh(); };
+    actions.append(done);
+  }
+  actions.append(inp, send);
 
   inp.value = draft;
   box.replaceChildren(head, detail, actions);
@@ -200,7 +209,16 @@ async function renderChat() {
 }
 const LANG_NAME = { en: "English", hinglish: "Hinglish", hi: "हिन्दी", ta: "தமிழ்" };
 function renderLangs(d) {
-  const bar = $("langs"); bar.hidden = !d.languages.length || !!d.outcome || d.takenOver; bar.replaceChildren();
+  const bar = $("langs"), asking = d.confirmation === "pending";
+  bar.hidden = !asking && (!d.languages.length || !!d.outcome || d.takenOver); bar.replaceChildren();
+  if (asking) {
+    for (const [label, text] of [["Yes, resolved", "yes"], ["No", "no"]]) {
+      const b = el("button", "s", label);
+      b.onclick = async () => { try { await post("/api/chat/" + d.id + "/message", { text }); } catch (e) { alert(e.message); } await renderChat(); };
+      bar.append(b);
+    }
+    return;
+  }
   for (const l of d.languages) {
     const b = el("button", l === d.lang ? "p" : "s", LANG_NAME[l]);
     b.setAttribute("aria-pressed", String(l === d.lang));

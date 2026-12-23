@@ -36,6 +36,8 @@ export function buildApp(orch = new Orchestrator(), makeTms = (key: string) => l
       const key = String(req.body?.tms_api_key || process.env.TMS_KEY || "");
       if (!awb) return res.status(400).json({ error: "awb required" });
       if (!key) return res.status(500).json({ error: "TMS_KEY is not set on the server" });
+      const last = orch.group(awb).at(-1);
+      if (last && (last.confirmation === "pending" || last.confirmation === "no" || (!["done", "closed", "opted_out"].includes(last.state.stage) && !last.deskResolved))) return res.json({ conversation_id: last.id });
       const { conv } = await orch.start(awb, makeTms(key), { languageMenu: true });
       res.json({ conversation_id: conv.id });
     } catch (e) { res.status(502).json({ error: String((e as Error).message) }); }
@@ -46,15 +48,19 @@ export function buildApp(orch = new Orchestrator(), makeTms = (key: string) => l
   });
 
   // Ops console API.
-  app.get("/api/conversations", (_q, res) => res.json([...orch.convs.values()].map((c) => ({
+  app.get("/api/conversations", (_q, res) => res.json(orch.shipments().map((c) => ({
     id: c.id, awb: c.awb, brand: c.brand, city: c.city, lang: c.state.lang, stage: c.state.stage, reason: c.state.reason,
-    outcome: c.outcome ?? null, takenOver: c.takenOver, startedAt: c.startedAt, resolvedAt: c.resolvedAt ?? null, messageCount: c.messages.length,
-  })).reverse()));
+    outcome: c.outcome ?? null, confirmation: c.confirmation ?? null, takenOver: c.takenOver, startedAt: c.startedAt, resolvedAt: c.resolvedAt ?? null, messageCount: orch.group(c.awb).reduce((n, x) => n + x.messages.length, 0), ids: orch.group(c.awb).map((x) => x.id),
+  })).sort((a, b) => b.startedAt.localeCompare(a.startedAt))));
   app.get("/api/conversations/:id", (q, res) => {
     const c = orch.convs.get(q.params.id);
-    c ? res.json({ id: c.id, awb: c.awb, brand: c.brand, reason: c.state.reason, lang: c.state.lang, languages: c.state.choices ?? [], messages: c.messages, timeline: c.timeline, takenOver: c.takenOver, outcome: c.outcome ?? null }) : res.sendStatus(404);
+    if (!c) return res.sendStatus(404);
+    const g = orch.group(c.awb), lead = orch.lead(c.awb);
+    const byTime = <T extends { at: string }>(a: T[]) => a.sort((x, y) => x.at.localeCompare(y.at));
+    res.json({ id: c.id, awb: c.awb, brand: c.brand, reason: c.state.reason, lang: c.state.lang, languages: c.state.choices ?? [], messages: byTime(g.flatMap((x) => x.messages)), timeline: byTime(g.flatMap((x) => x.timeline)), takenOver: lead.takenOver, outcome: lead.outcome ?? null, confirmation: lead.confirmation ?? null });
   });
   app.post("/api/conversations/:id/takeover", (q, res) => { try { orch.takeover(q.params.id); res.json({ ok: true }); } catch { res.sendStatus(404); } });
+  app.post("/api/conversations/:id/ask-resolved", (q, res) => { try { orch.askResolved(q.params.id); res.json({ ok: true }); } catch (e) { res.status(400).json({ error: String((e as Error).message) }); } });
   app.post("/api/conversations/:id/ops-message", (q, res) => { try { orch.opsMessage(q.params.id, String(q.body?.text ?? "")); res.json({ ok: true }); } catch { res.sendStatus(404); } });
   app.get("/api/metrics", (_q, res) => res.json({ ...orch.metrics(), llm: llmStats ?? null }));
 
