@@ -16,7 +16,7 @@ Saves failed cash-on-delivery shipments. When a delivery fails, the agent messag
 - **No double bookings:** deterministic idempotency key, ledger, and read-back after a lost response.
 - **Code decides, AI only reads:** Gemini classifies messages the rules can't read, on masked text. It never writes replies or calls the TMS.
 - **Safe by design:** STOP is honoured, money promises are filtered, and every booking needs the customer's confirmation.
-- **Tested:** 77 tests; 300/300 on the sample conversations with zero promise violations. The rules were tuned on these samples, so expect less on new phrasing.
+- **Tested:** 78 tests; 300/300 on the sample conversations with zero promise violations. The rules were tuned on these samples, so expect less on new phrasing.
 - **Cheap:** model cost is at most about ₹0.04 per rescue at deliberately high assumed prices (target: under ₹10). WhatsApp fees are not included.
 
 ## Feature status

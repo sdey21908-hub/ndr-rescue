@@ -47,3 +47,11 @@ test("after a booking the chat asks, and counts it only on yes", async () => {
     assert.equal(o.metrics().resolved, 1);
   } else assert.fail("booking did not happen: " + JSON.stringify(c.timeline));
 });
+test("a booking made before a takeover still counts as rescued", async () => {
+  const { o, c } = web();
+  await o.message(c.id, "tomorrow morning");
+  await o.message(c.id, "yes");
+  o.takeover(c.id); o.deskDecide(c.id, true);
+  assert.equal(c.outcome, "desk_resolved");
+  assert.equal(o.metrics().rescued, 1);
+});
