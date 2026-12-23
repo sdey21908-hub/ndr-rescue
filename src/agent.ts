@@ -4,7 +4,7 @@ import { FIELD_LABEL, SLOT_LABEL, render, type Key, type Lang, type Slot } from 
 import { isStop, violatesPromise } from "./safety.js";
 import { parse, type Parsed } from "./understand.js";
 import { brandAllows, clampLang, type ActionType } from "./brands.js";
-import { orderLine, type OrderInfo } from "./orderContext.js";
+import { orderLine, orderDetails, asksOrderDetails, type OrderInfo } from "./orderContext.js";
 
 export type Reason = "CUSTOMER_NOT_REACHABLE" | "ADDRESS_ISSUE" | "FUTURE_DELIVERY_REQUESTED" | "CUSTOMER_REFUSED" | "COD_NOT_READY";
 export type Action =
@@ -59,7 +59,7 @@ export function startConversation(ev: { awb: string; reason_code: Reason; brand:
   const pl = ev.customer.preferred_language as Lang | null | undefined;
   const lang: Lang = pl && ["en", "hinglish", "hi", "ta"].includes(pl) ? pl : TN_CITIES.test(ev.address?.city ?? "") ? "ta" : "en";
   const state: ConvState = { awb: ev.awb, reason: ev.reason_code, brand: ev.brand, name: ev.customer.name.split(" ")[0], lang: clampLang(ev.brand, lang), stage: "awaiting_info", pending: null, reminderSent: false, collected: {} };
-  state.order = { items: ev.items, attempt_no: ev.attempt_no };
+  state.order = { items: ev.items, attempt_no: ev.attempt_no, payment_mode: ev.payment_mode, cod_amount: ev.cod_amount };
   if (!opts.languageMenu) return { state, replies: [opening(state)], actions: [] };
   // Menu mode: open in English (or the brand's first language) and let the customer choose.
   state.choices = ALL_LANGS.filter((l) => clampLang(ev.brand, l) === l);
@@ -114,9 +114,24 @@ export async function handleMessage(prev: ConvState, text: string, deps: AgentDe
   const forAddress = s.reason === "ADDRESS_ISSUE";
   let p = parse(text, forAddress);
   if (p.lang && !s.langLocked) s.lang = clampLang(s.brand, p.lang);
+  // "What is my order?" is answered from TMS data in code. It never goes to the model, which could misread it as a return.
+  if (asksOrderDetails(text) && !p.abuse && !p.notOrdered && !p.wantsReturn && !p.discount) {
+    replies.push(orderDetails(s.lang, s.brand, s.awb, s.order ?? {}));
+    const hasMore = p.offset !== undefined || !!p.slot || p.yes || p.prepaid || !!p.address.pincode;
+    if (!hasMore) {
+      const a = s.pending;
+      if (a?.type === "reattempt") say("confirm_reattempt", { date: prettyDate(a.date), slot: SLOT_LABEL[s.lang][a.slot] });
+      else if (a?.type === "address") say("confirm_address", { line1: a.line1, landmark: a.landmark, pincode: a.pincode });
+      else if (a?.type === "prepaid") say("confirm_prepaid");
+      else if (a?.type === "rto") say("confirm_rto");
+      else if (s.reason === "ADDRESS_ISSUE") say("ask_missing", { missing: (["line1", "landmark", "pincode"] as const).filter((k) => !s.collected[k]).map((k) => FIELD_LABEL[s.lang][k]).join(", ") });
+      else say(s.collected.date ? "ask_slot" : "ask_date");
+      return out();
+    }
+  }
   // Model fallback: only for messages the rules could not read, never for address conversations
   // (the customer's address is parsed by code and must not leave the process), and only with masked text.
-  if (deps.llm && s.reason !== "ADDRESS_ISSUE" && !p.abuse && !p.discount && !p.notOrdered && !p.wantsReturn && !p.offTopic && !p.yes && !p.no && !p.prepaid && p.offset === undefined && !p.slot) {
+  if (deps.llm && !asksOrderDetails(text) && s.reason !== "ADDRESS_ISSUE" && !p.abuse && !p.discount && !p.notOrdered && !p.wantsReturn && !p.offTopic && !p.yes && !p.no && !p.prepaid && p.offset === undefined && !p.slot) {
     let out: Partial<Parsed> = {};
     try { out = await deps.llm(maskForModel(text, s), s.reason, deps.now()); } catch { /* model down: fall through to the safe default */ }
     p = { ...p, ...out, lang: p.lang ?? out.lang ?? null };
