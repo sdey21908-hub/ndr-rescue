@@ -3,6 +3,7 @@ import { istToday, resolveOffset, prettyDate, validDates } from "./dates.js";
 import { FIELD_LABEL, SLOT_LABEL, render, type Key, type Lang, type Slot } from "./messages.js";
 import { isStop, violatesPromise } from "./safety.js";
 import { parse, type Parsed } from "./understand.js";
+import { brandAllows, clampLang, type ActionType } from "./brands.js";
 
 export type Reason = "CUSTOMER_NOT_REACHABLE" | "ADDRESS_ISSUE" | "FUTURE_DELIVERY_REQUESTED" | "CUSTOMER_REFUSED" | "COD_NOT_READY";
 export type Action =
@@ -36,8 +37,8 @@ const OPEN: Record<Reason, Key> = {
 export function startConversation(ev: { awb: string; reason_code: Reason; brand: string; customer: { name: string; preferred_language?: string | null }; address?: { city?: string } }): Step {
   const pl = ev.customer.preferred_language as Lang | null | undefined;
   const lang: Lang = pl && ["en", "hinglish", "hi", "ta"].includes(pl) ? pl : TN_CITIES.test(ev.address?.city ?? "") ? "ta" : "en";
-  const state: ConvState = { awb: ev.awb, reason: ev.reason_code, brand: ev.brand, name: ev.customer.name.split(" ")[0], lang, stage: "awaiting_info", pending: null, reminderSent: false, collected: {} };
-  return { state, replies: [render(lang, OPEN[ev.reason_code], { name: state.name, brand: state.brand })], actions: [] };
+  const state: ConvState = { awb: ev.awb, reason: ev.reason_code, brand: ev.brand, name: ev.customer.name.split(" ")[0], lang: clampLang(ev.brand, lang), stage: "awaiting_info", pending: null, reminderSent: false, collected: {} };
+  return { state, replies: [render(state.lang, OPEN[ev.reason_code], { name: state.name, brand: state.brand })], actions: [] };
 }
 
 export function handleNoReply(prev: ConvState): Step {
@@ -57,7 +58,7 @@ export async function handleMessage(prev: ConvState, text: string, deps: AgentDe
 
   // 0. STOP always wins, even after the conversation is finished: the opt-out must reach the TMS.
   if (s.stage !== "opted_out" && isStop(text)) {
-    const p0 = parse(text, false); if (p0.lang) s.lang = p0.lang;
+    const p0 = parse(text, false); if (p0.lang) s.lang = clampLang(s.brand, p0.lang);
     s.stage = "opted_out"; s.pending = null; actions.push({ type: "opt_out" }); say("stop_ack"); return out();
   }
   // A customer who corrects the slot after a booked re-attempt reopens the conversation; it goes through
@@ -73,14 +74,14 @@ export async function handleMessage(prev: ConvState, text: string, deps: AgentDe
 
   const forAddress = s.reason === "ADDRESS_ISSUE";
   let p = parse(text, forAddress);
-  if (p.lang) s.lang = p.lang;
+  if (p.lang) s.lang = clampLang(s.brand, p.lang);
   // Model fallback: only for messages the rules could not read, never for address conversations
   // (the customer's address is parsed by code and must not leave the process), and only with masked text.
   if (deps.llm && s.reason !== "ADDRESS_ISSUE" && !p.abuse && !p.discount && !p.notOrdered && !p.wantsReturn && !p.offTopic && !p.yes && !p.no && !p.prepaid && p.offset === undefined && !p.slot) {
     let out: Partial<Parsed> = {};
     try { out = await deps.llm(maskForModel(text, s), s.reason, deps.now()); } catch { /* model down: fall through to the safe default */ }
     p = { ...p, ...out, lang: p.lang ?? out.lang ?? null };
-    if (p.lang) s.lang = p.lang;
+    if (p.lang) s.lang = clampLang(s.brand, p.lang);
   }
 
   if (p.abuse) { s.stage = "closed"; s.pending = null; actions.push({ type: "handover", why: "abusive_customer" }); say("close_polite"); return out(); }
@@ -101,6 +102,13 @@ export async function handleMessage(prev: ConvState, text: string, deps: AgentDe
     }
     if (p.no) { s.pending = null; s.stage = "awaiting_info"; s.collected = {}; return askNext(s, p, say, deps, true).then(() => out()); }
   }
+
+  // Brand policy: an outcome the brand has not allowed goes to the desk instead of being written.
+  const blocked = (t: ActionType) => !brandAllows(s.brand, t);
+  const toDesk = (t: ActionType) => { s.stage = "handover"; s.pending = null; actions.push({ type: "handover", why: `action_not_allowed:${t}` }); say("write_failed"); return out(); };
+  if ((p.notOrdered || (p.wantsReturn && !newInfo)) && blocked("rto")) return toDesk("rto");
+  if (p.prepaid && p.offset === undefined && !p.slot && blocked("prepaid")) return toDesk("prepaid");
+  if (newInfo && blocked(forAddress ? "address" : "reattempt")) return toDesk(forAddress ? "address" : "reattempt");
 
   // 3. Return / not ordered / prepaid shortcuts.
   if (p.notOrdered || (p.wantsReturn && !newInfo)) {

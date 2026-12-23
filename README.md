@@ -72,6 +72,12 @@ Upper bound with deliberately high prices ($1 per million input tokens, $5 per m
 - **Pincode serviceability check.** In address conversations the pincode is checked against the TMS pincode API before anything is written. An unserviceable pincode is refused and the customer is asked for another one.
 - **Replies in Hindi and Tamil script.** Hindi replies are in Devanagari and Tamil replies in Tamil script, following the customer's latest message.
 
+## Per-brand configuration
+
+`src/brands.ts` holds the policy for each brand: which outcomes the agent may write (`reattempt`, `address`, `prepaid`, `rto`) and which languages it may reply in. A brand that is not listed gets everything. An outcome a brand has not allowed is never written: the conversation goes to the desk with the reason `action_not_allowed:<type>`. A language outside the brand's list falls back to the brand's first one.
+
+Brands can also be set without a code change, for example `BRAND_CONFIG='{"Bewakoof":{"allowedActions":["reattempt","address"]}}'`. Tone is not configurable: replies come from fixed, reviewed templates so that the no-promise filter can be tested on every one of them.
+
 ## Run it
 
 ```bash
