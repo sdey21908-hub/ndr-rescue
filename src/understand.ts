@@ -5,7 +5,7 @@ import type { Lang, Slot } from "./messages.js";
 export interface Addr { line1?: string; landmark?: string; pincode?: string }
 export interface Parsed {
   abuse: boolean; offTopic: boolean; discount: boolean; notOrdered: boolean; wantsReturn: boolean; prepaid: boolean;
-  yes: boolean; no: boolean; offset?: number; slot?: Slot; address: Addr; lang: Lang | null;
+  yes: boolean; no: boolean; offset?: number; weekday?: number; slot?: Slot; address: Addr; lang: Lang | null;
 }
 
 const has = (re: RegExp, t: string) => re.test(t);
@@ -22,7 +22,7 @@ const NOT_ORDERED = /never\s+ordered|didn'?t\s+order|did\s+not\s+order|not\s+ord
 const RETURN = /\b(return|cancel)\b|\bwapas\b|वापस|रद्द|திருப்பி|ரத்து/i;
 // Tamil is agglutinative ("ஆன்லைனில்"), so match the stem without the final virama.
 const PREPAID = /\b(online|prepaid|upi|pay\s*now)\b|ऑनलाइन|ஆன்லைன|யுபிஐ/i;
-const YES_LATIN = /\b(yes|yeah|yep|yup|correct|right|ok|okay|haan|han|haa|ha|sahi|theek|thik|confirm)\b/i;
+const YES_LATIN = /\b(yes|yea|yeah|yep|yup|correct|right|ok|okay|haan|han|haa|ha|sahi|theek|thik|confirm)\b/i;
 const YES_INDIC = /हाँ|हां|सही|ठीक|ஆம்|சரி/;
 const NO_LATIN = /\b(no|nope|nahi|nahin|wrong|galat)\b/i;
 const NO_INDIC = /नहीं|ग़लत|गलत|இல்லை|தவறு/;
@@ -44,6 +44,20 @@ function parseOffset(t: string): number | undefined {
   if (/\btoday\b|\baaj\b|आज|இன்று/i.test(t)) return 0;
   const m = t.match(/(?:in\s+)?(\d)\s*(?:days?|din)\b/i);
   return m ? Number(m[1]) : undefined;
+}
+// Day names, Sunday first (the index matches Date.getUTCDay).
+const WEEKDAYS = [
+  /\bsunday\b|\b(?:ravivaa?r|itvaa?r)\b|रविवार|इतवार|ஞாயிறு|ஞாயிற்றுக்கிழமை/i,
+  /\bmonday\b|\bsomvaa?r\b|सोमवार|திங்கள்/i,
+  /\btuesday\b|\bmangalvaa?r\b|मंगलवार|செவ்வாய்/i,
+  /\bwednesday\b|\bbudhvaa?r\b|बुधवार|புதன்/i,
+  /\bthursday\b|\b(?:guruvaa?r|veervaa?r)\b|गुरुवार|बृहस्पतिवार|வியாழன்|வியாழக்கிழமை/i,
+  /\bfriday\b|\bshukravaa?r\b|शुक्रवार|வெள்ளி/i,
+  /\bsaturday\b|\bshanivaa?r\b|शनिवार|சனிக்கிழமை|சனி /i,
+];
+function parseWeekday(t: string): number | undefined {
+  const i = WEEKDAYS.findIndex((re) => re.test(t));
+  return i < 0 ? undefined : i;
 }
 function parseSlot(t: string): Slot | undefined {
   if (/\bmorning\b|\bsubah\b|\bsubha\b|सुबह|காலை/i.test(t)) return "morning";
@@ -100,6 +114,6 @@ export function parse(text: string, forAddress: boolean): Parsed {
     abuse: has(ABUSE, text), offTopic: has(OFF_TOPIC, text), discount: has(DISCOUNT, text), notOrdered: has(NOT_ORDERED, text),
     wantsReturn: has(RETURN, text), prepaid: has(PREPAID, text),
     yes: has(YES_LATIN, text) || has(YES_INDIC, text), no: has(NO_LATIN, text) || has(NO_INDIC, text),
-    offset: parseOffset(text), slot: parseSlot(text), address, lang: detectLanguage(text),
+    offset: parseOffset(text), weekday: parseWeekday(text), slot: parseSlot(text), address, lang: detectLanguage(text),
   };
 }

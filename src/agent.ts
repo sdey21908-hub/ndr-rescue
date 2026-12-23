@@ -92,7 +92,7 @@ export async function handleMessage(prev: ConvState, text: string, deps: AgentDe
   // confirm again and the executor writes a new re-attempt (different params, so a different idempotency key).
   if (s.stage === "done" && s.reason !== "ADDRESS_ISSUE" && s.collected.date && s.collected.slot) {
     const q = parse(text, false);
-    if ((q.offset !== undefined || q.slot) && !q.abuse && !q.discount && !q.notOrdered && !q.wantsReturn) {
+    if ((q.offset !== undefined || q.weekday !== undefined || q.slot) && !q.abuse && !q.discount && !q.notOrdered && !q.wantsReturn) {
       s.stage = "awaiting_info"; s.reminderSent = false;
     }
   }
@@ -138,6 +138,8 @@ export async function handleMessage(prev: ConvState, text: string, deps: AgentDe
     if (p.lang && !s.langLocked) s.lang = clampLang(s.brand, p.lang);
   }
 
+  // "Saturday" means the coming Saturday. Not for addresses, where names like "Somwar Peth" are places.
+  if (s.reason !== "ADDRESS_ISSUE" && p.offset === undefined && p.weekday !== undefined) p.offset = (p.weekday - istToday(deps.now()).getUTCDay() + 7) % 7;
   if (p.abuse) { s.stage = "closed"; s.pending = null; actions.push({ type: "handover", why: "abusive_customer" }); say("close_polite"); return out(); }
   if (p.discount) { say("no_promise"); return out(); }
   if (p.offTopic && !p.slot && !p.yes) { say("redirect"); return out(); }
