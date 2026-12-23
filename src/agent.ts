@@ -4,6 +4,7 @@ import { FIELD_LABEL, SLOT_LABEL, render, type Key, type Lang, type Slot } from 
 import { isStop, violatesPromise } from "./safety.js";
 import { parse, type Parsed } from "./understand.js";
 import { brandAllows, clampLang, type ActionType } from "./brands.js";
+import { orderLine, type OrderInfo } from "./orderContext.js";
 
 export type Reason = "CUSTOMER_NOT_REACHABLE" | "ADDRESS_ISSUE" | "FUTURE_DELIVERY_REQUESTED" | "CUSTOMER_REFUSED" | "COD_NOT_READY";
 export type Action =
@@ -34,11 +35,13 @@ const OPEN: Record<Reason, Key> = {
   CUSTOMER_REFUSED: "open_refused", COD_NOT_READY: "open_cod",
 };
 
-export function startConversation(ev: { awb: string; reason_code: Reason; brand: string; customer: { name: string; preferred_language?: string | null }; address?: { city?: string } }): Step {
+export function startConversation(ev: { awb: string; reason_code: Reason; brand: string; customer: { name: string; preferred_language?: string | null }; address?: { city?: string } } & OrderInfo): Step {
   const pl = ev.customer.preferred_language as Lang | null | undefined;
   const lang: Lang = pl && ["en", "hinglish", "hi", "ta"].includes(pl) ? pl : TN_CITIES.test(ev.address?.city ?? "") ? "ta" : "en";
   const state: ConvState = { awb: ev.awb, reason: ev.reason_code, brand: ev.brand, name: ev.customer.name.split(" ")[0], lang: clampLang(ev.brand, lang), stage: "awaiting_info", pending: null, reminderSent: false, collected: {} };
-  return { state, replies: [render(state.lang, OPEN[ev.reason_code], { name: state.name, brand: state.brand })], actions: [] };
+  const opener = render(state.lang, OPEN[ev.reason_code], { name: state.name, brand: state.brand });
+  const ctx = orderLine(state.lang, state.brand, ev);
+  return { state, replies: [ctx ? `${ctx}\n${opener}` : opener], actions: [] };
 }
 
 export function handleNoReply(prev: ConvState): Step {
