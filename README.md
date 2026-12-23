@@ -55,9 +55,22 @@ Detected per message (English, Hinglish in Roman script, Hindi in Devanagari, Ta
 
 ## Evaluation
 
-`npx tsx scripts/eval.ts <path to sample_conversations.jsonl>` replays the 300 sample conversations in-process (no network, no model) and scores outcome, date and slot, address fields, opt-out behaviour and promise violations.
+Run `npx tsx scripts/eval.ts` from the folder that holds `sample_conversations.jsonl`. It replays the 300 sample conversations in-process (no network, no model) and scores outcome, date and slot, address fields, opt-out behaviour and promise violations.
 
 Result: **300/300, zero promise violations**. Caveat: the rules were tuned against these samples, so this overstates accuracy on unseen phrasings. That gap is what the model fallback and the confirm-before-write step are for.
+
+## Cost per rescued shipment
+
+Rules answer almost every message for free. The model is called only for a message the rules cannot read, and each call is small: about 295 input and 35 output tokens, measured live.
+
+`USD_PER_M_IN=… USD_PER_M_OUT=… npx tsx scripts/cost.ts https://ndr-rescue-pl8i.onrender.com` reads the live token counters and rescued count from `/api/metrics` and prints the ₹ per rescued shipment. Prices are arguments, so the figure follows whatever Google charges that day.
+
+Upper bound with deliberately high prices ($1 per million input tokens, $5 per million output tokens, ₹90 per $) and one model call per rescue: about ₹0.04. Even with ten calls per rescue it is under ₹0.5, against the brief's target of under ₹10. On the free tier the model cost today is ₹0. The real cost per rescue is then dominated by the WhatsApp message fees, which depend on the provider and are not part of this build.
+
+## Bonus features, live
+
+- **Pincode serviceability check.** In address conversations the pincode is checked against the TMS pincode API before anything is written. An unserviceable pincode is refused and the customer is asked for another one.
+- **Replies in Hindi and Tamil script.** Hindi replies are in Devanagari and Tamil replies in Tamil script, following the customer's latest message.
 
 ## Run it
 

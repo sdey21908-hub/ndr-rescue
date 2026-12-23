@@ -88,6 +88,7 @@ export class Orchestrator {
     const times = resolved.map((c) => (Date.parse(c.resolvedAt!) - Date.parse(c.startedAt)) / 1000).sort((a, b) => a - b);
     return {
       contacted: all.length, resolved: resolved.length,
+      rescued: resolved.filter((c) => ["reattempt", "address", "prepaid"].includes(c.outcome!)).length,
       rescued_pct: all.length ? Math.round((resolved.filter((c) => ["reattempt", "address", "prepaid"].includes(c.outcome!)).length / all.length) * 100) : 0,
       median_seconds_to_resolve: times.length ? times[Math.floor(times.length / 2)] : null,
       handovers: all.filter((c) => c.outcome === "handover").length, opt_outs: all.filter((c) => c.outcome === "opt_out").length,
