@@ -19,7 +19,7 @@ export interface Msg { from: "customer" | "agent" | "ops"; text: string; at: str
 export interface Conv {
   id: string; awb: string; brand: string; city: string; state: ConvState; tms: Tms;
   messages: Msg[]; timeline: { at: string; event: string; detail?: unknown }[];
-  takenOver: boolean; deskResolved?: boolean; confirmation?: "pending" | "yes" | "no"; startedAt: string; resolvedAt?: string; outcome?: string;
+  takenOver: boolean; deskResolved?: boolean; confirmation?: "pending" | "yes" | "no"; desk?: "yes" | "no"; startedAt: string; resolvedAt?: string; outcome?: string;
 }
 const now = () => new Date().toISOString();
 
@@ -68,7 +68,7 @@ export class Orchestrator {
     }
     if (c.takenOver) {
       // A customer who writes again after the desk closed the case reopens it.
-      if (c.deskResolved) { c.deskResolved = false; c.outcome = "handover"; c.resolvedAt = undefined; this.log(c, "reopened_by_customer"); }
+      if (c.deskResolved) { c.deskResolved = false; c.desk = undefined; c.confirmation = undefined; c.outcome = "handover"; c.resolvedAt = undefined; this.log(c, "reopened_by_customer"); }
       return [];
     }
     const step = await handleMessage(c.state, text, this.deps(c));
@@ -105,8 +105,8 @@ export class Orchestrator {
 
   private answer(c: Conv, yes: boolean): string[] {
     c.confirmation = yes ? "yes" : "no";
-    if (yes && c.takenOver) { c.deskResolved = true; c.outcome = "desk_resolved"; c.resolvedAt = now(); }
     this.log(c, yes ? "customer_confirmed_resolved" : "customer_says_not_resolved");
+    this.settle(c);
     const replies = [RESOLVED_Q[c.state.lang][yes ? "yes" : "no"]];
     this.say(c, replies);
     return replies;
@@ -120,18 +120,31 @@ export class Orchestrator {
   shipments(): Conv[] { return [...new Set([...this.convs.values()].map((c) => c.awb))].map((a) => this.lead(a)); }
 
   takeover(id: string) {
-    for (const c of this.group(this.mustGet(id).awb)) { c.takenOver = true; c.deskResolved = false; }
+    // An answer given before the takeover does not count: both sides decide again.
+    for (const c of this.group(this.mustGet(id).awb)) { c.takenOver = true; c.deskResolved = false; c.desk = undefined; c.confirmation = undefined; }
     const c = this.lead(this.mustGet(id).awb);
     if (c.outcome === "desk_resolved") { c.outcome = undefined; c.resolvedAt = undefined; }
     this.log(c, "human_takeover");
   }
-  // The desk cannot close a case itself: it can only ask, and the customer's yes closes it.
+  // After a takeover one yes closes the case, from the operator or from the customer.
+  deskDecide(id: string, resolved: boolean) {
+    const c = this.lead(this.mustGet(id).awb);
+    if (!c.takenOver || c.deskResolved) throw new Error("take over the conversation first");
+    c.desk = resolved ? "yes" : "no";
+    this.log(c, resolved ? "operator_marked_resolved" : "operator_marked_not_resolved");
+    if (resolved) c.confirmation = undefined; // drops an open question or an earlier "no"
+    this.settle(c);
+  }
   askResolved(id: string) {
     const c = this.lead(this.mustGet(id).awb);
-    this.takeover(c.id); c.confirmation = "pending";
+    if (!c.takenOver || c.deskResolved) throw new Error("take over the conversation first");
+    c.desk = undefined; c.confirmation = "pending";
     this.say(c, [RESOLVED_Q[c.state.lang].ask]); this.log(c, "asked_if_resolved");
   }
-  opsMessage(id: string, text: string) { const c = this.mustGet(id); c.takenOver = true; this.say(c, [text], "ops"); this.log(c, "ops_message"); }
+  private settle(c: Conv) {
+    if (c.takenOver && (c.desk === "yes" || c.confirmation === "yes")) { c.deskResolved = true; c.outcome = "desk_resolved"; c.resolvedAt = now(); }
+  }
+  opsMessage(id: string, text: string) { const c = this.mustGet(id); if (!c.takenOver) this.takeover(id); this.say(c, [text], "ops"); this.log(c, "ops_message"); }
   mustGet(id: string) { const c = this.convs.get(id); if (!c) throw new Error("conversation not found"); return c; }
 
   metrics() {

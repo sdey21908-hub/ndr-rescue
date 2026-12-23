@@ -47,7 +47,7 @@
   .tl li { padding:5px 0; border-bottom:1px dashed var(--line); font-size:12px; }
   .tl small { color:var(--mute); display:block; }
   .tl code { color:var(--mute); word-break:break-all; }
-  .actions { display:flex; gap:6px; padding:10px 12px; border-top:1px solid var(--line); }
+  .actions { display:flex; flex-wrap:wrap; gap:6px; padding:10px 12px; border-top:1px solid var(--line); }
   .actions input { flex:1; }
   button.p { background:var(--brand); color:#fff; border:0; border-radius:6px; padding:6px 12px; font:inherit; cursor:pointer; }
   button.s { background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:6px 12px; font:inherit; cursor:pointer; }
@@ -109,8 +109,9 @@ const fmt = (s) => s == null ? "-" : s < 60 ? Math.round(s) + "s" : Math.round(s
 
 // status shown in the console, derived from outcome and flags
 function status(c) {
-  if (c.confirmation === "pending") return ["Awaiting customer", "warn", "active"];
-  if (c.confirmation === "no") return ["Not resolved", "bad", "desk"];
+  if (c.outcome === "desk_resolved") return ["Resolved: confirmed", "ok", "resolved"];
+  if (c.confirmation === "no" || c.desk === "no") return ["Not resolved", "bad", "desk"];
+  if (c.confirmation === "pending") return ["Awaiting customer", "warn", c.takenOver ? "taken" : "active"];
   if (c.outcome === "desk_resolved") return ["Resolved: confirmed", "ok", "resolved"];
   if (c.takenOver) return ["Taken over", "warn", "taken"];
   if (c.outcome === "handover") return ["Needs desk", "bad", "desk"];
@@ -150,7 +151,7 @@ async function loadDetail() {
   let d; try { d = await api("/api/conversations/" + selected); } catch { return; }
   const box = $("detail");
   // Skip the redraw when nothing changed, so typing in the desk box is never interrupted.
-  const sig = JSON.stringify([d.id, d.messages.length, d.timeline.length, d.takenOver, d.outcome, d.confirmation]);
+  const sig = JSON.stringify([d.id, d.messages.length, d.timeline.length, d.takenOver, d.outcome, d.confirmation, d.desk]);
   if (box.dataset.sig === sig) return;
   const oldInput = box.querySelector(".actions input");
   const draft = oldInput && box.dataset.id === d.id ? oldInput.value : "";
@@ -183,10 +184,15 @@ async function loadDetail() {
   send.onclick = async () => { if (!inp.value.trim()) return; await post("/api/conversations/" + d.id + "/ops-message", { text: inp.value.trim() }); inp.value = ""; refresh(); };
   inp.onkeydown = (e) => { if (e.key === "Enter") send.click(); };
   actions.append(take);
-  if (status(d)[2] === "taken" || status(d)[2] === "desk") {
-    const done = el("button", "s", "Ask if resolved");
-    done.onclick = async () => { await post("/api/conversations/" + d.id + "/ask-resolved"); refresh(); };
-    actions.append(done);
+  if (d.takenOver && d.outcome !== "desk_resolved") {
+    for (const [label, resolved] of [["Resolved", true], ["Not resolved", false]]) {
+      const b = el("button", "s", label);
+      b.onclick = async () => { await post("/api/conversations/" + d.id + "/desk-decision", { resolved }); refresh(); };
+      actions.append(b);
+    }
+    const ask = el("button", "s", "Ask customer"); ask.disabled = d.confirmation === "pending";
+    ask.onclick = async () => { await post("/api/conversations/" + d.id + "/ask-resolved"); refresh(); };
+    actions.append(ask);
   }
   actions.append(inp, send);
 

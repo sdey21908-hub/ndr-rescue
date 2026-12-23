@@ -14,14 +14,27 @@ test("an unresolved takeover is not hidden by a newer chat", () => {
   const { o, c } = web(); o.takeover(c.id); o.startFromEvent(ev, tms);
   assert.equal(o.lead("A1").id, c.id);
 });
-test("after a takeover only the customer's yes resolves it", async () => {
-  const { o, c } = web(); o.askResolved(c.id);
-  assert.equal(o.metrics().resolved, 0);
-  await o.message(c.id, "not yet");
-  assert.equal(o.needsDesk(c), true);
-  o.askResolved(c.id); await o.message(c.id, "haan");
+test("after a takeover the operator's yes alone resolves it", () => {
+  const { o, c } = web(); o.takeover(c.id); o.deskDecide(c.id, true);
   assert.equal(c.outcome, "desk_resolved");
   assert.equal(o.metrics().resolved, 1);
+});
+test("after a takeover the customer's yes alone resolves it", async () => {
+  const { o, c } = web(); o.takeover(c.id); o.askResolved(c.id);
+  await o.message(c.id, "haan");
+  assert.equal(c.outcome, "desk_resolved");
+  assert.equal(o.needsDesk(c), false);
+});
+test("a no keeps it open until someone says yes", async () => {
+  const { o, c } = web(); o.takeover(c.id); o.askResolved(c.id);
+  await o.message(c.id, "no");
+  assert.equal(o.needsDesk(c), true);
+  o.deskDecide(c.id, true);
+  assert.equal(o.needsDesk(c), false);
+});
+test("the operator cannot decide without taking over", () => {
+  const { o, c } = web();
+  assert.throws(() => o.deskDecide(c.id, true));
 });
 test("after a booking the chat asks, and counts it only on yes", async () => {
   const { o, c } = web();
