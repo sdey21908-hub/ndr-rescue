@@ -78,6 +78,31 @@ Upper bound with deliberately high prices ($1 per million input tokens, $5 per m
 
 Brands can also be set without a code change, for example `BRAND_CONFIG='{"Bewakoof":{"allowedActions":["reattempt","address"]}}'`. Tone is not configurable: replies come from fixed, reviewed templates so that the no-promise filter can be tested on every one of them.
 
+## Feature status
+
+| Area | Status |
+|---|---|
+| TMS client: retries, backoff, rate limit, pagination, idempotent writes | Done, tested with lost responses |
+| Conversation agent in English, Hinglish, Hindi, Tamil | Done, 300/300 on the samples |
+| Re-attempt, address update (with pincode check), prepaid switch, RTO, opt-out | Done and written to the TMS |
+| Correction after booking | Done, books a new re-attempt after confirmation |
+| Reminder, then handover | Done |
+| Ops console: list, filters, conversation view, takeover, metrics | Done |
+| Per-shipment timeline | Done |
+| Eval harness and cost per rescue | Done |
+| Per-brand config (allowed actions, languages) | Done; tone is not configurable |
+| Feed poller | Done, off by default on the live app (`POLL=1` turns it on) |
+| Voice calls, real WhatsApp, console login, database persistence | Not built, see trade-offs |
+
+## Test logins
+
+There are none: the console and the chat have no login. The eval hooks need only a TMS sandbox key in the request body.
+
+## AI usage log
+
+- **Building:** I used Claude (Anthropic) as a coding and review assistant throughout: for the architecture, the code, the tests, the stress script and the documents. I ran every command, read the results and decided what to keep. Claude never had access to my keys; I put them in `.env` and in Render myself.
+- **At runtime:** Gemini (`gemini-flash-lite-latest`, with `gemini-3.1-flash-lite` as fallback) is called only for a customer message the rules cannot read, in non-address conversations. It sees masked text only and returns enum fields. It never writes a reply and never calls the TMS.
+
 ## Run it
 
 ```bash
@@ -85,7 +110,7 @@ npm install
 cp .env.example .env     # or create .env with the variables below
 set -a; source .env; set +a
 EVAL_HOOKS=1 npm start   # http://localhost:3000
-npm test                 # 39 tests
+npm test                 # 50 tests
 ```
 
 | Variable | Purpose |
