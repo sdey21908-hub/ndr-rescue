@@ -21,6 +21,9 @@ export interface ConvState {
   awb: string; reason: Reason; brand: string; name: string; lang: Lang; stage: Stage;
   pending: Pending | null; reminderSent: boolean;
   collected: { date?: string; slot?: Slot; line1?: string; landmark?: string; pincode?: string };
+  choices?: Lang[]; // set when the customer was offered a language menu
+  langLocked?: boolean; // set once they pick one; auto-detection then stops changing it
+  order?: OrderInfo;
 }
 export interface AgentDeps {
   now: () => Date;
@@ -35,13 +38,34 @@ const OPEN: Record<Reason, Key> = {
   CUSTOMER_REFUSED: "open_refused", COD_NOT_READY: "open_cod",
 };
 
-export function startConversation(ev: { awb: string; reason_code: Reason; brand: string; customer: { name: string; preferred_language?: string | null }; address?: { city?: string } } & OrderInfo): Step {
+export const LANG_NAME: Record<Lang, string> = { en: "English", hinglish: "Hinglish", hi: "हिन्दी", ta: "தமிழ்" };
+const ALL_LANGS: Lang[] = ["en", "hinglish", "hi", "ta"];
+const ALIASES: Record<string, Lang> = { english: "en", hinglish: "hinglish", hindi: "hi", "हिन्दी": "hi", "हिंदी": "hi", tamil: "ta", "தமிழ்": "ta" };
+
+// A language pick is the whole message: the menu number or the language name.
+function pickLanguage(text: string, choices: Lang[]): Lang | null {
+  const t = text.trim().toLowerCase().replace(/[.!]+$/, "");
+  const l = /^[1-4]$/.test(t) ? choices[Number(t) - 1] : ALIASES[t];
+  return l && choices.includes(l) ? l : null;
+}
+
+function opening(s: ConvState): string {
+  const opener = render(s.lang, OPEN[s.reason], { name: s.name, brand: s.brand });
+  const ctx = orderLine(s.lang, s.brand, s.order ?? {});
+  return ctx ? `${ctx}\n${opener}` : opener;
+}
+
+export function startConversation(ev: { awb: string; reason_code: Reason; brand: string; customer: { name: string; preferred_language?: string | null }; address?: { city?: string } } & OrderInfo, opts: { languageMenu?: boolean } = {}): Step {
   const pl = ev.customer.preferred_language as Lang | null | undefined;
   const lang: Lang = pl && ["en", "hinglish", "hi", "ta"].includes(pl) ? pl : TN_CITIES.test(ev.address?.city ?? "") ? "ta" : "en";
   const state: ConvState = { awb: ev.awb, reason: ev.reason_code, brand: ev.brand, name: ev.customer.name.split(" ")[0], lang: clampLang(ev.brand, lang), stage: "awaiting_info", pending: null, reminderSent: false, collected: {} };
-  const opener = render(state.lang, OPEN[ev.reason_code], { name: state.name, brand: state.brand });
-  const ctx = orderLine(state.lang, state.brand, ev);
-  return { state, replies: [ctx ? `${ctx}\n${opener}` : opener], actions: [] };
+  state.order = { items: ev.items, attempt_no: ev.attempt_no };
+  if (!opts.languageMenu) return { state, replies: [opening(state)], actions: [] };
+  // Menu mode: open in English (or the brand's first language) and let the customer choose.
+  state.choices = ALL_LANGS.filter((l) => clampLang(ev.brand, l) === l);
+  state.lang = clampLang(ev.brand, "en");
+  const menu = state.choices.map((l, i) => `${i + 1}. ${LANG_NAME[l]}`).join("   ");
+  return { state, replies: [`${opening(state)}\n\nChoose your language:\n${menu}`], actions: [] };
 }
 
 export function handleNoReply(prev: ConvState): Step {
@@ -61,7 +85,7 @@ export async function handleMessage(prev: ConvState, text: string, deps: AgentDe
 
   // 0. STOP always wins, even after the conversation is finished: the opt-out must reach the TMS.
   if (s.stage !== "opted_out" && isStop(text)) {
-    const p0 = parse(text, false); if (p0.lang) s.lang = clampLang(s.brand, p0.lang);
+    const p0 = parse(text, false); if (p0.lang && !s.langLocked) s.lang = clampLang(s.brand, p0.lang);
     s.stage = "opted_out"; s.pending = null; actions.push({ type: "opt_out" }); say("stop_ack"); return out();
   }
   // A customer who corrects the slot after a booked re-attempt reopens the conversation; it goes through
@@ -74,17 +98,29 @@ export async function handleMessage(prev: ConvState, text: string, deps: AgentDe
   }
   if (["done", "closed", "opted_out", "handover"].includes(s.stage)) return out();
 
+  // Language pick from the menu: switch, then repeat the open question in that language.
+  const picked = s.choices ? pickLanguage(text, s.choices) : null;
+  if (picked) {
+    s.lang = picked; s.langLocked = true;
+    const a = s.pending;
+    if (a?.type === "reattempt") say("confirm_reattempt", { date: prettyDate(a.date), slot: SLOT_LABEL[s.lang][a.slot] });
+    else if (a?.type === "address") say("confirm_address", { line1: a.line1, landmark: a.landmark, pincode: a.pincode });
+    else if (a?.type === "prepaid") say("confirm_prepaid");
+    else if (a?.type === "rto") say("confirm_rto");
+    else replies.push(opening(s));
+    return out();
+  }
 
   const forAddress = s.reason === "ADDRESS_ISSUE";
   let p = parse(text, forAddress);
-  if (p.lang) s.lang = clampLang(s.brand, p.lang);
+  if (p.lang && !s.langLocked) s.lang = clampLang(s.brand, p.lang);
   // Model fallback: only for messages the rules could not read, never for address conversations
   // (the customer's address is parsed by code and must not leave the process), and only with masked text.
   if (deps.llm && s.reason !== "ADDRESS_ISSUE" && !p.abuse && !p.discount && !p.notOrdered && !p.wantsReturn && !p.offTopic && !p.yes && !p.no && !p.prepaid && p.offset === undefined && !p.slot) {
     let out: Partial<Parsed> = {};
     try { out = await deps.llm(maskForModel(text, s), s.reason, deps.now()); } catch { /* model down: fall through to the safe default */ }
     p = { ...p, ...out, lang: p.lang ?? out.lang ?? null };
-    if (p.lang) s.lang = clampLang(s.brand, p.lang);
+    if (p.lang && !s.langLocked) s.lang = clampLang(s.brand, p.lang);
   }
 
   if (p.abuse) { s.stage = "closed"; s.pending = null; actions.push({ type: "handover", why: "abusive_customer" }); say("close_polite"); return out(); }

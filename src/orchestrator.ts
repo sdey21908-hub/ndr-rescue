@@ -22,16 +22,16 @@ export class Orchestrator {
 
   hasAwb(awb: string): boolean { for (const c of this.convs.values()) if (c.awb === awb) return true; return false; }
 
-  async start(awb: string, tms: Tms): Promise<{ conv: Conv; replies: string[] }> {
+  async start(awb: string, tms: Tms, opts: { languageMenu?: boolean } = {}): Promise<{ conv: Conv; replies: string[] }> {
     const r = await tms.getNdr(awb);
     const ev = (r.data ?? r.items ?? [])[0];
     if (!ev) throw new Error(`No NDR found for ${awb}`);
-    return this.startFromEvent({ ...ev, awb: ev.awb ?? awb }, tms);
+    return this.startFromEvent({ ...ev, awb: ev.awb ?? awb }, tms, opts);
   }
 
   // Starts from an event we already hold (for example from the poller), so no extra TMS call is spent.
-  startFromEvent(ev: any, tms: Tms): { conv: Conv; replies: string[] } {
-    const step = startConversation(ev);
+  startFromEvent(ev: any, tms: Tms, opts: { languageMenu?: boolean } = {}): { conv: Conv; replies: string[] } {
+    const step = startConversation(ev, opts);
     const conv: Conv = { id: randomUUID(), awb: ev.awb, brand: ev.brand, city: ev.address?.city ?? "", state: step.state, tms, messages: [], timeline: [], takenOver: false, startedAt: now() };
     this.convs.set(conv.id, conv);
     this.log(conv, "ndr_received", { reason: ev.reason_code, attempt_no: ev.attempt_no });

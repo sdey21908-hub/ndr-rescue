@@ -36,7 +36,7 @@ export function buildApp(orch = new Orchestrator(), makeTms = (key: string) => l
       const key = String(req.body?.tms_api_key || process.env.TMS_KEY || "");
       if (!awb) return res.status(400).json({ error: "awb required" });
       if (!key) return res.status(500).json({ error: "TMS_KEY is not set on the server" });
-      const { conv } = await orch.start(awb, makeTms(key));
+      const { conv } = await orch.start(awb, makeTms(key), { languageMenu: true });
       res.json({ conversation_id: conv.id });
     } catch (e) { res.status(502).json({ error: String((e as Error).message) }); }
   });
@@ -52,7 +52,7 @@ export function buildApp(orch = new Orchestrator(), makeTms = (key: string) => l
   })).reverse()));
   app.get("/api/conversations/:id", (q, res) => {
     const c = orch.convs.get(q.params.id);
-    c ? res.json({ id: c.id, awb: c.awb, brand: c.brand, reason: c.state.reason, lang: c.state.lang, messages: c.messages, timeline: c.timeline, takenOver: c.takenOver, outcome: c.outcome ?? null }) : res.sendStatus(404);
+    c ? res.json({ id: c.id, awb: c.awb, brand: c.brand, reason: c.state.reason, lang: c.state.lang, languages: c.state.choices ?? [], messages: c.messages, timeline: c.timeline, takenOver: c.takenOver, outcome: c.outcome ?? null }) : res.sendStatus(404);
   });
   app.post("/api/conversations/:id/takeover", (q, res) => { try { orch.takeover(q.params.id); res.json({ ok: true }); } catch { res.sendStatus(404); } });
   app.post("/api/conversations/:id/ops-message", (q, res) => { try { orch.opsMessage(q.params.id, String(q.body?.text ?? "")); res.json({ ok: true }); } catch { res.sendStatus(404); } });

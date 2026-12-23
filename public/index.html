@@ -93,6 +93,7 @@
     <h2>Customer chat (simulates the WhatsApp channel)</h2>
     <div class="filters"><input id="awb" placeholder="AWB, e.g. DLV9047100010" value=""><button class="p" id="start">Start</button></div>
     <div class="msgs" id="cmsgs"><div class="empty">Enter an AWB of an open NDR and press Start.</div></div>
+    <div class="filters" id="langs" hidden></div>
     <div class="bar"><input id="ctext" placeholder="Type as the customer" disabled><button class="p" id="send" disabled>Send</button></div>
     <div class="note">Try: "parso subah" then "haan", an address, "STOP", or "discount milega?".</div>
   </div>
@@ -195,6 +196,17 @@ async function renderChat() {
   const d = await api("/api/conversations/" + chatId); const box = $("cmsgs"); box.replaceChildren();
   for (const m of d.messages) { const b = el("div", "b " + m.from, m.text); b.style.alignSelf = m.from === "customer" ? "flex-end" : "flex-start"; box.append(b); }
   box.scrollTop = box.scrollHeight;
+  renderLangs(d);
+}
+const LANG_NAME = { en: "English", hinglish: "Hinglish", hi: "हिन्दी", ta: "தமிழ்" };
+function renderLangs(d) {
+  const bar = $("langs"); bar.hidden = !d.languages.length || !!d.outcome || d.takenOver; bar.replaceChildren();
+  for (const l of d.languages) {
+    const b = el("button", l === d.lang ? "p" : "s", LANG_NAME[l]);
+    b.setAttribute("aria-pressed", String(l === d.lang));
+    b.onclick = async () => { try { await post("/api/chat/" + d.id + "/message", { text: LANG_NAME[l] }); } catch (e) { alert(e.message); } await renderChat(); };
+    bar.append(b);
+  }
 }
 $("start").onclick = async () => {
   const awb = $("awb").value.trim(); if (!awb) return;
